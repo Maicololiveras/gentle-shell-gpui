@@ -22,7 +22,23 @@ pub fn run(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    let answer = answer(op).unwrap_or_else(|e| e);
+    let denied = || {
+        error(
+            "not_allowed",
+            "screen access unavailable during Craft handoff",
+        )
+    };
+    let mut publication = None;
+    let answer = (|| {
+        let (reader, epoch) = crate::shared::craft_capture::permit().map_err(|_| denied())?;
+        if matches!(op, Op::Screenshot { .. }) {
+            drop(reader);
+        } else {
+            publication = Some(reader);
+        }
+        answer(op, epoch, &mut publication)
+    })()
+    .unwrap_or_else(|e: Value| e);
     println!("{answer}");
     match answer["error"]["kind"].as_str() {
         None => 0,
@@ -31,7 +47,16 @@ pub fn run(args: Vec<String>) -> i32 {
     }
 }
 
-fn answer(op: Op) -> Result<Value, Value> {
+fn answer(op: Op, epoch: u64, publication: &mut Option<std::fs::File>) -> Result<Value, Value> {
+    let mut publish = |png: &[u8], window: Option<&Window>| {
+        let (permit, current) = crate::shared::craft_capture::permit()
+            .map_err(|_| error("not_allowed", "screen capture revoked"))?;
+        if current != epoch {
+            return Err(error("not_allowed", "stale screen capture"));
+        }
+        *publication = Some(permit);
+        save(png, window)
+    };
     let mut launched = Launched::load();
     match op {
         Op::Windows { app, pid } => {
@@ -57,7 +82,7 @@ fn answer(op: Op) -> Result<Value, Value> {
         Op::Screenshot { window, app, pid } => {
             if window.is_none() && app.is_none() && pid.is_none() {
                 let png = native::capture_screen().map_err(|e| error("failed", e))?;
-                return save(&png, None);
+                return publish(&png, None);
             }
             let list = windows()?;
             let found = match window {
@@ -66,7 +91,7 @@ fn answer(op: Op) -> Result<Value, Value> {
             }
             .ok_or_else(|| error("not_found", "no such window (see `gentle-screen windows`)"))?;
             let png = native::capture_window(found).map_err(|e| error("failed", e))?;
-            save(&png, Some(found))
+            publish(&png, Some(found))
         }
         Op::Quit { pid } => {
             if !launched.pids.contains(&pid) {

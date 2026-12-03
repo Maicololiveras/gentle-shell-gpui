@@ -409,6 +409,9 @@ pub struct BrowserPanel {
     card: CardState,
     /// The page itself.
     surface: Entity<WebSurface>,
+    // Pinned to this entity, including when hidden or renamed. The guard is
+    // held through the surface lifetime; a new ordinary tab has no binding.
+    pub(crate) craft_binding: Option<(String, String, u64, std::fs::File)>,
 }
 
 impl EventEmitter<BrowserEvent> for BrowserPanel {}
@@ -424,6 +427,7 @@ impl BrowserPanel {
             url,
             label,
             name: None,
+            craft_binding: None,
             driven: false,
             repository: None,
             choosing: None,
@@ -495,12 +499,15 @@ impl BrowserPanel {
     /// Whether the card is showing Gentle Design's canvas (so a canvas
     /// `Stopped` notice may close it) rather than a generic web app.
     pub fn is_design(&self) -> bool {
-        self.label.is_some()
+        self.craft_binding.is_none() && self.label.is_some()
     }
 
     /// Show `url`, or reload when it is already showing (the canvas was
     /// refreshed).
     pub fn navigate(&mut self, url: String, label: Option<String>, cx: &mut Context<Self>) {
+        if self.craft_binding.is_some() {
+            return;
+        }
         self.surface
             .update(cx, |surface, cx| surface.navigate(url.clone(), cx));
         self.url = url;
@@ -624,7 +631,7 @@ impl BrowserPanel {
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.title();
-        let icon = if self.label.is_some() {
+        let icon = if self.is_design() {
             IconName::Palette
         } else {
             IconName::Globe
@@ -634,6 +641,11 @@ impl BrowserPanel {
             .trim_start_matches("http://")
             .trim_start_matches("https://")
             .to_string();
+        let address = if self.craft_binding.is_some() {
+            "Sesión sintética".to_string()
+        } else {
+            address
+        };
         let url = self.url.clone();
         let maximized = self.card.maximized();
         let profile_label = self.profile(cx).label();
@@ -690,38 +702,40 @@ impl BrowserPanel {
                                 .on_click(cx.listener(|this, _, _, cx| this.set_driven(false, cx))),
                         )
                     })
-                    .child(
-                        Button::new("browser-profile")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::User))
-                            .label(profile_label.0)
-                            .tooltip("Where this page keeps its cookies and sign-ins")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let next = if this.choosing.is_some() {
-                                    None
-                                } else {
-                                    Some(Choosing::List)
-                                };
-                                this.choose(next, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("browser-reload")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::RotateCw))
-                            .tooltip("Reload")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    )
-                    .child(
-                        Button::new("browser-external")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::ArrowUpRight))
-                            .tooltip("Open in your browser")
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
+                    .when(self.craft_binding.is_none(), |row| {
+                        row.child(
+                            Button::new("browser-profile")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::User))
+                                .label(profile_label.0)
+                                .tooltip("Where this page keeps its cookies and sign-ins")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = if this.choosing.is_some() {
+                                        None
+                                    } else {
+                                        Some(Choosing::List)
+                                    };
+                                    this.choose(next, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("browser-reload")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::RotateCw))
+                                .tooltip("Reload")
+                                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        )
+                        .child(
+                            Button::new("browser-external")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ArrowUpRight))
+                                .tooltip("Open in your browser")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
                     .child(
                         Button::new("browser-maximize")
                             .ghost()
