@@ -59,6 +59,19 @@ fn permit_at(path: &Path) -> io::Result<(File, u64)> {
     Ok((file, epoch))
 }
 
+/// Hold this guard through writing the file and returning its path.
+pub fn publication(epoch: u64) -> io::Result<File> {
+    publication_at(&path()?, epoch)
+}
+
+fn publication_at(path: &Path, epoch: u64) -> io::Result<File> {
+    let (file, current) = permit_at(path)?;
+    if current != epoch {
+        return Err(io::Error::other("screen capture revoked"));
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,8 +83,12 @@ mod tests {
         let guard = protect_at(&path).unwrap();
         assert!(permit_at(&path).is_err());
         drop(guard);
-        let (publication, after) = permit_at(&path).unwrap();
-        assert_ne!(before, after);
+        let output = path.with_extension("png");
+        let late = publication_at(&path, before)
+            .and_then(|_guard| std::fs::write(&output, b"synthetic pixels"));
+        assert!(late.is_err());
+        assert!(!output.exists());
+        let (publication, _) = permit_at(&path).unwrap();
         assert!(protect_at(&path).is_err());
         drop(publication);
         std::fs::remove_file(path).unwrap();

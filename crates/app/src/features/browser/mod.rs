@@ -587,7 +587,14 @@ impl BrowserPanel {
     /// process behind it, so a hidden page costs nothing. Showing it again
     /// builds a fresh view on [`Self::url`].
     pub fn hide(&mut self, cx: &mut Context<Self>) {
-        self.surface.update(cx, |surface, cx| surface.hide(cx));
+        self.surface.update(cx, |surface, cx| {
+            // Rebuilding an ephemeral native webview would discard the one-time
+            // viewer cookie. Keep it parked until the card is closed.
+            if self.craft_binding.is_some() {
+                surface.set_live(true, cx);
+            }
+            surface.hide(cx);
+        });
     }
 
     pub fn show(&mut self, cx: &mut Context<Self>) {

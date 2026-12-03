@@ -49,12 +49,10 @@ pub fn run(args: Vec<String>) -> i32 {
 
 fn answer(op: Op, epoch: u64, publication: &mut Option<std::fs::File>) -> Result<Value, Value> {
     let mut publish = |png: &[u8], window: Option<&Window>| {
-        let (permit, current) = crate::shared::craft_capture::permit()
-            .map_err(|_| error("not_allowed", "screen capture revoked"))?;
-        if current != epoch {
-            return Err(error("not_allowed", "stale screen capture"));
-        }
-        *publication = Some(permit);
+        *publication = Some(
+            crate::shared::craft_capture::publication(epoch)
+                .map_err(|_| error("not_allowed", "screen capture revoked"))?,
+        );
         save(png, window)
     };
     let mut launched = Launched::load();
