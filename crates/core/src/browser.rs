@@ -24,6 +24,14 @@ pub enum Op {
         #[serde(default = "yes")]
         show: bool,
     },
+    /// Paired, synthetic local viewer. It receives a new private surface.
+    OpenCraftFixture {
+        url: String,
+        pairing: String,
+        space: String,
+        page: String,
+        epoch: u64,
+    },
     /// Every page open in the window, the user's too.
     Tabs,
     Goto {
@@ -125,7 +133,7 @@ impl Op {
     /// The page the op works on; `None` for `open` and `tabs`.
     pub fn tab(&self) -> Option<&str> {
         match self {
-            Op::Open { .. } | Op::Tabs => None,
+            Op::Open { .. } | Op::OpenCraftFixture { .. } | Op::Tabs => None,
             Op::Goto { tab, .. }
             | Op::Back { tab }
             | Op::Forward { tab }

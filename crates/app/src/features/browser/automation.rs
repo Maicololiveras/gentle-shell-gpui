@@ -82,9 +82,11 @@ pub async fn run(op: Op, surface: Entity<WebSurface>, cx: &mut AsyncWindowContex
         }
         Op::Pick { .. } => call(&surface, "pick", json!([]), deadline, cx).await,
         Op::Screenshot { .. } => screenshot(&surface, cx).await,
-        Op::Open { .. } | Op::Tabs | Op::Close { .. } | Op::Release { .. } => {
-            Err(error("bad_op", "the window answers this one"))
-        }
+        Op::OpenCraftFixture { .. }
+        | Op::Open { .. }
+        | Op::Tabs
+        | Op::Close { .. }
+        | Op::Release { .. } => Err(error("bad_op", "the window answers this one")),
     };
     result.unwrap_or_else(|answer| answer)
 }

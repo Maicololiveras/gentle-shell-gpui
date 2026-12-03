@@ -44,7 +44,14 @@ impl Stage {
     /// What the tray shows for it: title and address.
     fn summary(panel: &Entity<BrowserPanel>, cx: &App) -> (String, String) {
         let panel = panel.read(cx);
-        (panel.title(), address(panel.url()))
+        (
+            panel.title(),
+            if panel.craft_binding.is_some() {
+                "Sesión sintética".into()
+            } else {
+                address(panel.url())
+            },
+        )
     }
 }
 
@@ -241,6 +248,52 @@ impl Workspace {
             )
         };
         match op {
+            Op::OpenCraftFixture {
+                url,
+                pairing,
+                space,
+                page,
+                epoch,
+            } => {
+                let allowed = std::env::var("GENTLE_CRAFT_FIXTURE_PAIRING").ok();
+                let local = url
+                    .strip_prefix("http://127.0.0.1:")
+                    .and_then(|s| s.split_once('/'))
+                    .is_some_and(|(port, path)| {
+                        port.parse::<u16>().is_ok()
+                            && path.len() == 48
+                            && path.bytes().all(|b| b.is_ascii_hexdigit())
+                    });
+                if pairing.len() < 32
+                    || allowed.as_deref() != Some(pairing.as_str())
+                    || !local
+                    || space.is_empty()
+                    || page.is_empty()
+                    || epoch == 0
+                {
+                    let _ = reply.send(error("not_allowed", "unpaired synthetic viewer"));
+                    return;
+                }
+                let Ok(guard) = crate::shared::craft_capture::protect() else {
+                    let _ = reply.send(error(
+                        "busy",
+                        "protected surface or capture publication in progress",
+                    ));
+                    return;
+                };
+                let id = self.next_stage;
+                let panel = cx.new(|cx| {
+                    let mut panel =
+                        BrowserPanel::new(url, Some("Craft · prueba sintética".into()), cx);
+                    panel.set_profile(Profile::Private, cx);
+                    panel.craft_binding = Some((space.clone(), page.clone(), epoch, guard));
+                    panel
+                });
+                self.add_stage(panel, None, true, window, cx);
+                let _ = reply.send(ok(
+                    json!({"surface":id,"protected":true,"space":space,"page":page,"epoch":epoch}),
+                ));
+            }
             Op::Tabs => {
                 let _ = reply.send(ok(json!({ "tabs": self.browser_tabs(cx) })));
             }
@@ -260,6 +313,10 @@ impl Workspace {
                 let found = name.as_deref().and_then(|name| self.find_stage(name, cx));
                 let (id, panel) = match found {
                     Some((id, panel)) => {
+                        if panel.read(cx).craft_binding.is_some() {
+                            let _ = reply.send(error("not_allowed", "protected Craft surface"));
+                            return;
+                        }
                         panel.update(cx, |panel, cx| {
                             if let Some(profile) = profile {
                                 panel.set_profile(profile, cx);
@@ -311,6 +368,10 @@ impl Workspace {
                     let _ = reply.send(not_found(&tab));
                     return;
                 };
+                if panel.read(cx).craft_binding.is_some() {
+                    let _ = reply.send(error("not_allowed", "protected Craft surface"));
+                    return;
+                }
                 match other {
                     Op::Close { .. } => {
                         self.remove_stage(id, window, cx);
@@ -377,6 +438,9 @@ impl Workspace {
             .iter()
             .map(|stage| {
                 let panel = stage.panel.read(cx);
+                if panel.craft_binding.is_some() {
+                    return serde_json::json!({"protected":true});
+                }
                 serde_json::json!({
                     "tab": self.tab_label(stage.id, cx),
                     "url": panel.url(),

@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod backdrop;
 pub mod banner;
+pub mod craft_capture;
 pub mod data_dir;
 pub mod diagnostics;
 pub mod floating;

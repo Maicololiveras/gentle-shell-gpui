@@ -6,6 +6,14 @@ fn main() {
     #[cfg(windows)]
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+            // The unoptimized workspace window exhausted the default PE main
+            // stack on startup (STATUS_STACK_OVERFLOW). Only reserve address
+            // space; Windows commits stack pages on demand.
+            if std::env::var("PROFILE").as_deref() == Ok("debug")
+                && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+            {
+                println!("cargo:rustc-link-arg-bin=gentle-shell-gpui=/STACK:16777216");
+            }
             windows_resources();
         }
     }
