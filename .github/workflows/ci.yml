@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, integration/gentle-dot-native]
     paths-ignore: ["**.md", "packaging/icons/**"]
   pull_request:
     paths-ignore: ["**.md", "packaging/icons/**"]
@@ -78,6 +78,9 @@ jobs:
       # feature: check it too, so a Kit bump can't break it unnoticed.
       - run: cargo clippy -p gentle-shell-gpui --all-targets --locked --features driver -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Build desktop and server for Gentle Dot
+        if: github.ref == 'refs/heads/integration/gentle-dot-native'
+        run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server
 
   # Each Cargo.lock change on main saves a new ~1 GB Rust cache per OS while the
   # previous ones stay, which pushed the repository past the 10 GB cache quota;
@@ -85,7 +88,7 @@ jobs:
   # (macOS: 18 min instead of 2). Keep only the newest cache of each kind.
   prune-caches:
     needs: test
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # One prune at a time: two runs listing the same caches would race on delete.
     concurrency:
