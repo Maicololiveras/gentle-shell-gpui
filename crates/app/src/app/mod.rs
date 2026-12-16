@@ -245,6 +245,7 @@ pub fn run(
             let quitting = workspace.clone();
             cx.update(|cx| {
                 // The last run crashed: offer to report it.
+                crate::features::companion::install(handle, cx);
                 crate::features::diagnostics::report::offer(handle, cx);
                 cx.on_action(move |_: &Quit, cx| {
                     let quitting = quitting.clone();

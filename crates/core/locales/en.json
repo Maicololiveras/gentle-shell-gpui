@@ -1,4 +1,12 @@
 {
+  "dot.title": "Gentle Dot",
+  "dot.description": "Keep sessions running in a separate compact window. Bubble only minimizes the main window.",
+  "dot.main": "Main window",
+  "dot.both": "Both windows",
+  "dot.bubble": "Bubble only",
+  "dot.restore": "Restore main window",
+  "dot.error": "Could not open Gentle Dot. The main window remains available.",
+  "dot.toggle": "Toggle activity",
   "settings.language.section": "Language",
   "settings.language.title": "Interface language",
   "settings.language.description": "Language of the app's own text. The language you use with agents does not change.",
