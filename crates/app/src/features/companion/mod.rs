@@ -1,4 +1,7 @@
 //! An optional second GPUI surface. Never owns the workspace or its agents.
+mod avatar;
+mod inventory;
+use crate::features::workspace::Workspace;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
@@ -11,6 +14,10 @@ enum Mode {
 }
 
 struct Surfaces {
+    workspace: Option<WeakEntity<Workspace>>,
+    avatar: std::sync::Arc<Image>,
+    avatar_error: bool,
+    private: bool,
     main: AnyWindowHandle,
     dot: Option<AnyWindowHandle>,
     opening: bool,
@@ -20,9 +27,13 @@ struct Surfaces {
 }
 impl Global for Surfaces {}
 
-pub fn install(main: AnyWindowHandle, cx: &mut App) {
+pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, cx: &mut App) {
     cx.set_global(Surfaces {
         main,
+        workspace,
+        private: true,
+        avatar: avatar::load(),
+        avatar_error: false,
         dot: None,
         opening: false,
         wanted: Mode::Main,
@@ -89,8 +100,17 @@ fn reconcile(cx: &mut App) {
             app_id: Some("dev.gentle-shell.gpui".into()),
             ..Default::default()
         };
-        let opening =
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Dot { expanded: false }));
+        let opening = gpui_kit::open_window(options, cx, |_, cx| {
+            cx.new(|cx| {
+                cx.observe_global::<crate::features::remote::Remote>(|this: &mut Dot, cx| {
+                    if this.expanded {
+                        cx.notify()
+                    }
+                })
+                .detach();
+                Dot { expanded: false }
+            })
+        });
         cx.spawn(async move |cx| {
             let opened = opening.await.ok().map(|(handle, _)| handle);
             cx.update(|cx| finish_open(opened, cx));
@@ -112,7 +132,7 @@ fn finish_open(dot: Option<AnyWindowHandle>, cx: &mut App) {
 }
 
 fn compact() -> Size<Pixels> {
-    size(px(112.), px(72.))
+    size(px(156.), px(76.))
 }
 
 pub fn settings(cx: &App) -> Div {
@@ -138,7 +158,28 @@ pub fn settings(cx: &App) -> Div {
             button.secondary()
         });
     }
-    page = page.child(row);
+    let choice = if state.private {
+        "settings.toggle.on"
+    } else {
+        "settings.toggle.off"
+    };
+    page = page
+        .child(row)
+        .child(
+            ActionButton::new("dot-privacy")
+                .label(format!(
+                    "{} · {}",
+                    text(cx, "dot.privacy"),
+                    text(cx, choice)
+                ))
+                .on_click(|_, _, cx| {
+                    let state = cx.global_mut::<Surfaces>();
+                    state.private = !state.private;
+                    cx.refresh_windows();
+                }),
+        )
+        .child(text(cx, "dot.privacyHelp"))
+        .child(avatar::controls(cx));
     if state.failed {
         page = page.child(text(cx, "dot.error"));
     }
@@ -151,15 +192,20 @@ struct Dot {
 
 impl Render for Dot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let avatar = cx
+            .try_global::<Surfaces>()
+            .filter(|s| !s.private)
+            .map_or_else(avatar::rose, |s| s.avatar.clone());
         let bar = h_flex()
             .justify_center()
             .gap_1()
             .flex_none()
             .child(
                 div()
-                    .size(px(16.))
+                    .size(px(44.))
                     .rounded_full()
-                    .bg(ui::petal())
+                    .overflow_hidden()
+                    .child(img(avatar).size_full())
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .child(
@@ -190,6 +236,9 @@ impl Render for Dot {
             .gap_2()
             .child(bar);
         if self.expanded {
+            if cx.has_global::<Surfaces>() {
+                panel = panel.child(inventory::panel(cx));
+            }
             panel = panel.child(
                 ActionButton::new("restore-main")
                     .label(text(cx, "dot.restore"))
@@ -217,7 +266,7 @@ mod tests {
         let original = view.downgrade();
         drop(view);
         cx.update(|cx| {
-            install(main, cx);
+            install(main, None, cx);
             // GPUI's TestWindow::minimize is unimplemented. Exercise real window creation and removal with a no-op OS call.
             cx.global_mut::<Surfaces>().minimize = |_| {};
         });

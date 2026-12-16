@@ -92,7 +92,7 @@ impl Workspace {
         self.open_relay_session(action.0.clone(), false, window, cx);
     }
 
-    pub(super) fn open_relay_session(
+    pub(crate) fn open_relay_session(
         &mut self,
         at: crate::features::remote::SessionRef,
         attach_only: bool,
