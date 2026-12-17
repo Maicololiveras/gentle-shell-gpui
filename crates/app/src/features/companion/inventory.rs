@@ -78,12 +78,22 @@ fn controls(destination: Destination, session: &Entity<SessionView>, cx: &App) -
     let mut actions = h_flex().flex_wrap().gap_1();
     if view.dot_target().is_some_and(|t| t.question.is_none()) {
         let files = destination.clone();
+        let local = view.remote_session().is_none();
+        let expected = view.dot_target().unwrap();
         actions = actions.child(
             ActionButton::new("dot-files")
                 .small()
                 .icon(gpui_kit::assets::IconName::Paperclip)
-                .tooltip(text(cx, "dot.files"))
-                .on_click(move |_, _, cx| files.open(true, cx)),
+                .tooltip(text(cx, if local { "dot.attach" } else { "dot.files" }))
+                .on_click(move |_, window, cx| {
+                    if !local {
+                        files.open(true, cx);
+                        return;
+                    }
+                    if let Some(q) = Quick::begin(&files, &expected, window, cx) {
+                        q.pick(files.clone(), cx);
+                    }
+                }),
         );
         if view.dot_voice() {
             let voice = destination.clone();
@@ -194,14 +204,18 @@ pub(super) fn panel(cx: &App) -> impl IntoElement {
         .overflow_y_scroll()
 }
 
-use crate::features::session::DotTarget;
+use crate::features::session::{DotAttachment, DotTarget};
 use gpui_kit::component::input::{Input, InputState};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub(super) struct Quick {
     id: EntityId,
     target: DotTarget,
     input: Option<Entity<InputState>>,
+    attachment: RefCell<Option<DotAttachment>>,
+    busy: Cell<bool>,
+    failed: Cell<bool>,
 }
 
 fn resolve(destination: &Destination, cx: &App) -> Option<Entity<SessionView>> {
@@ -218,6 +232,122 @@ fn resolve(destination: &Destination, cx: &App) -> Option<Entity<SessionView>> {
 }
 
 impl Quick {
+    fn begin(
+        at: &Destination,
+        expected: &DotTarget,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Rc<Self>> {
+        let session = resolve(at, cx)?;
+        if !session.read(cx).dot_matches(expected) {
+            return None;
+        }
+        if let Some(q) = cx
+            .global::<Surfaces>()
+            .quick
+            .as_ref()
+            .filter(|q| q.valid(&session, cx))
+        {
+            return Some(q.clone());
+        }
+        let target = session.read(cx).dot_target()?;
+        let input = target
+            .question
+            .is_none()
+            .then(|| cx.new(|cx| InputState::new(window, cx)));
+        if let Some(input) = &input {
+            window.focus(&input.read(cx).focus_handle(cx), cx);
+        }
+        let q = Rc::new(Self {
+            id: session.entity_id(),
+            target,
+            input,
+            attachment: RefCell::default(),
+            busy: Cell::default(),
+            failed: Cell::default(),
+        });
+        let state = cx.global_mut::<Surfaces>();
+        state.armed = None;
+        state.quick = Some(q.clone());
+        cx.refresh_windows();
+        Some(q)
+    }
+
+    fn current(self: &Rc<Self>, at: &Destination, cx: &App) -> Option<Entity<SessionView>> {
+        let session = resolve(at, cx)?;
+        (cx.global::<Surfaces>()
+            .quick
+            .as_ref()
+            .is_some_and(|q| Rc::ptr_eq(q, self))
+            && self.valid(&session, cx))
+        .then_some(session)
+    }
+
+    fn pick(self: Rc<Self>, at: Destination, cx: &mut App) {
+        let Some(load) = self.current(&at, cx).and_then(|s| s.read(cx).dot_loader()) else {
+            return;
+        };
+        if self.busy.replace(true) {
+            return;
+        }
+        self.failed.set(false);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(text(cx, "dot.attach").into()),
+        });
+        cx.refresh_windows();
+        cx.spawn(async move |cx| {
+            let paths = paths.await;
+            let selected = match paths {
+                Ok(Ok(Some(mut paths)))
+                    if paths.len() == 1 && cx.update(|cx| self.current(&at, cx).is_some()) =>
+                {
+                    Some(
+                        cx.background_executor()
+                            .spawn(async move { load(paths.remove(0)) })
+                            .await,
+                    )
+                }
+                Ok(Ok(None)) => None,
+                _ => Some(None),
+            };
+            cx.update(|cx| {
+                self.busy.set(false);
+                if self.current(&at, cx).is_none() {
+                    return;
+                }
+                match selected {
+                    Some(Some(file)) => *self.attachment.borrow_mut() = Some(file),
+                    Some(None) => self.failed.set(true),
+                    None => {}
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    fn send(self: &Rc<Self>, at: &Destination, value: &str, cx: &mut App) {
+        let Some(session) = self.current(at, cx) else {
+            return;
+        };
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).value().as_str() == value)
+            && session.update(cx, |s, cx| {
+                s.dot_send(&self.target, value, self.attachment.borrow().as_ref(), cx)
+            })
+        {
+            cx.global_mut::<Surfaces>().quick = None;
+        } else {
+            self.failed.set(true);
+        }
+        cx.refresh_windows();
+    }
+
     fn valid(&self, session: &Entity<SessionView>, cx: &App) -> bool {
         self.id == session.entity_id() && session.read(cx).dot_matches(&self.target)
     }
@@ -231,9 +361,35 @@ impl Quick {
         }
         if let Some(input) = &self.input {
             let value = input.read(cx).value().to_string();
-            if !session.update(cx, |s, cx| s.dot_send(&self.target, &value, cx)) {
+            if self.busy.get() {
                 return;
             }
+            let check = self
+                .attachment
+                .borrow()
+                .as_ref()
+                .and_then(DotAttachment::check);
+            if let Some(check) = check {
+                self.busy.set(true);
+                let q = self.clone();
+                let at = destination.clone();
+                cx.spawn(async move |cx| {
+                    let ok = cx.background_executor().spawn(async move { check() }).await;
+                    cx.update(|cx| {
+                        q.busy.set(false);
+                        if ok {
+                            q.send(&at, &value, cx);
+                        } else {
+                            q.failed.set(true);
+                            cx.refresh_windows();
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.send(destination, &value, cx);
+            }
+            return;
         } else if let Some(answer) = answer {
             let _ = state.main.update(cx, |_, window, cx| {
                 session.update(cx, |s, cx| s.dot_answer(&self.target, answer, window, cx));
@@ -254,7 +410,6 @@ fn quick_controls(
     let Some(target) = session.read(cx).dot_target() else {
         return actions;
     };
-    let id = session.entity_id();
     let Some(active) = cx
         .global::<Surfaces>()
         .quick
@@ -272,32 +427,38 @@ fn quick_controls(
                 .small()
                 .label(text(cx, key))
                 .on_click(move |_, window, cx| {
-                    let Some(session) = resolve(&destination, cx) else {
-                        return;
-                    };
-                    if session.entity_id() != id || !session.read(cx).dot_matches(&target) {
-                        return;
-                    }
-                    let Some(target) = session.read(cx).dot_target() else {
-                        return;
-                    };
-                    let input = target
-                        .question
-                        .is_none()
-                        .then(|| cx.new(|cx| InputState::new(window, cx)));
-                    if let Some(input) = &input {
-                        window.focus(&input.read(cx).focus_handle(cx), cx);
-                    }
-                    let state = cx.global_mut::<Surfaces>();
-                    state.armed = None;
-                    state.quick = Some(Rc::new(Quick { id, target, input }));
-                    cx.refresh_windows();
+                    Quick::begin(&destination, &target, window, cx);
                 }),
         );
     };
     let mut card = v_flex().gap_2().child(actions);
     if let Some(input) = &active.input {
         card = card.child(Input::new(input)).child(text(cx, "dot.plain"));
+        if active.busy.get() {
+            card = card.child(text(cx, "dot.checking"));
+        } else if let Some(file) = active.attachment.borrow().as_ref() {
+            let q = active.clone();
+            card = card.child(
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().truncate().child(file.name.clone()))
+                    .child(
+                        ActionButton::new("dot-remove")
+                            .small()
+                            .label(text(cx, "dot.remove"))
+                            .on_click(move |_, _, cx| {
+                                if !q.busy.get() {
+                                    q.attachment.borrow_mut().take();
+                                    q.failed.set(false);
+                                    cx.refresh_windows();
+                                }
+                            }),
+                    ),
+            );
+        }
+        if active.failed.get() {
+            card = card.child(text(cx, "dot.invalid"));
+        }
     }
     let mut buttons = h_flex().gap_1();
     let options: &[(&'static str, Option<bool>)] =

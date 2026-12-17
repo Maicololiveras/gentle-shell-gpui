@@ -8928,35 +8928,35 @@ fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext)
     view.update(cx, |view, cx| {
         let target = view.dot_target().unwrap();
         for invalid in [" ", " !echo", "/settings", "two\nlines", &"a".repeat(2049)] {
-            assert!(!view.dot_send(&target, invalid, cx));
+            assert!(!view.dot_send(&target, invalid, None, cx));
         }
         view.transcript.running = true;
-        assert!(!view.dot_send(&target, "busy", cx));
+        assert!(!view.dot_send(&target, "busy", None, cx));
         view.transcript.running = false;
         view.conversation += 1;
-        assert!(!view.dot_send(&target, "stale", cx));
+        assert!(!view.dot_send(&target, "stale", None, cx));
         view.set_session_profile(Some("fixture".into()), cx);
         view.apply_state(
             &json!({"model":{"provider":"test-connector","id":"simulated"},"thinkingLevel":"high"}),
         );
         let previous = view.dot_target().unwrap();
         view.set_session_profile(Some("other".into()), cx);
-        assert!(!view.dot_send(&previous, "changed profile", cx));
+        assert!(!view.dot_send(&previous, "changed profile", None, cx));
         view.set_session_profile(Some("fixture".into()), cx);
         view.models.thinking = "low".into();
-        assert!(!view.dot_send(&previous, "changed thinking", cx));
+        assert!(!view.dot_send(&previous, "changed thinking", None, cx));
         view.models.thinking = "high".into();
         view.models.current.as_mut().unwrap().provider = "other".into();
-        assert!(!view.dot_send(&previous, "changed provider", cx));
+        assert!(!view.dot_send(&previous, "changed provider", None, cx));
         view.models.current.as_mut().unwrap().provider = "test-connector".into();
         assert!(!view.dot_voice());
         view.activity.queue = gentle_core::message_queue::parse(&json!({"steering":["queued"]}));
-        assert!(!view.dot_send(&previous, "queued", cx));
+        assert!(!view.dot_send(&previous, "queued", None, cx));
         view.activity.queue.clear();
         assert!(view.dot_matches(&previous));
         let target = view.dot_target().unwrap();
-        assert!(view.dot_send(&target, "hello", cx));
-        assert!(!view.dot_send(&target, "duplicate", cx));
+        assert!(view.dot_send(&target, "hello", None, cx));
+        assert!(!view.dot_send(&target, "duplicate", None, cx));
         assert_eq!(view.session_profile(), Some("fixture"));
         assert_eq!(view.models.current.as_ref().unwrap().id, "simulated");
         assert_eq!(view.models.thinking, "high");
@@ -8995,4 +8995,34 @@ fn gentle_dot_shows_only_conversation_text_and_blocks_failed_prompts(cx: &mut Te
         assert!(view.dot_error());
         assert!(view.dot_target().is_none());
     });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_checks_the_selected_file_and_destination(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "independent");
+    let backend = Backend::start(&view, cx);
+    let path = backend.dir.join("compact.txt");
+    std::fs::write(&path, "fixture").unwrap();
+    view.update(cx, |v, cx| {
+        assert!(v.dot_loader().unwrap()(backend.dir.clone()).is_none());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        assert!(attachment.check().unwrap()());
+        std::fs::write(&path, "changed size").unwrap();
+        assert!(!attachment.check().unwrap()());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        let target = v.dot_target().unwrap();
+        v.conversation += 1;
+        assert!(!v.dot_send(&target, "check", Some(&attachment), cx));
+        let target = v.dot_target().unwrap();
+        assert!(v.dot_send(&target, "check", Some(&attachment), cx));
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    let sent: Vec<_> = commands.iter().filter(|c| c["type"] == "prompt").collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["message"].as_str().unwrap().contains("compact.txt"));
+    assert_eq!(composer_text(&view, cx), "independent");
 }

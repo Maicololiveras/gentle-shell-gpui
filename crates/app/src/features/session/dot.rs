@@ -1,12 +1,36 @@
 //! Bind compact controls to an existing backend, conversation and request.
 use super::{
-    SessionView,
+    SessionView, attachments,
     state::{Link, WeakLink},
 };
 use gpui_kit::*;
 use pi_rpc::{UiAnswer, UiMethod};
 
+pub(crate) struct DotAttachment {
+    pub(crate) name: String,
+    loaded: attachments::Loaded,
+}
+
+impl DotAttachment {
+    pub(crate) fn check(&self) -> Option<impl FnOnce() -> bool + Send + 'static> {
+        let attachments::Loaded::File(file) = &self.loaded else {
+            return None;
+        };
+        let file = file.clone();
+        Some(move || {
+            attachments::missing_files(std::slice::from_ref(&file), |path| {
+                path.symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == file.bytes)
+                    && path.canonicalize().is_ok_and(|p| p == file.canonical)
+            })
+            .is_none()
+        })
+    }
+}
+
 pub(crate) struct DotTarget {
+    cwd: std::path::PathBuf,
+    backend: Option<gentle_core::backend::Backend>,
     link: WeakLink,
     conversation: u64,
     epoch: u64,
@@ -67,6 +91,8 @@ impl SessionView {
             return None;
         };
         Some(DotTarget {
+            cwd: self.cwd.clone(),
+            backend: self.runs_on.clone(),
             link: self.link()?.downgrade(),
             conversation: self.conversation(),
             epoch: self.dot_epoch()?,
@@ -84,7 +110,9 @@ impl SessionView {
     pub(crate) fn dot_matches(&self, target: &DotTarget) -> bool {
         self.link().is_some_and(|link| target.link.is(&link))
             && self.dot_target().is_some_and(|now| {
-                now.epoch == target.epoch
+                now.cwd == target.cwd
+                    && now.backend == target.backend
+                    && now.epoch == target.epoch
                     && now.profile == target.profile
                     && now.model == target.model
                     && now.thinking == target.thinking
@@ -93,26 +121,66 @@ impl SessionView {
             })
     }
 
+    pub(crate) fn dot_loader(
+        &self,
+    ) -> Option<impl FnOnce(std::path::PathBuf) -> Option<DotAttachment> + Send + 'static> {
+        if self.remote_session().is_some() {
+            return None;
+        }
+        let cwd = self.cwd.clone();
+        let backend = self.runs_on.clone();
+        let images = self.models.current.as_ref().is_some_and(|m| m.images);
+        Some(move |path: std::path::PathBuf| {
+            if !path.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            let loaded = attachments::load_path(&path, &cwd, backend.as_ref()).ok()?;
+            if !images && matches!(loaded, attachments::Loaded::Image(_)) {
+                return None;
+            }
+            Some(DotAttachment {
+                name: attachments::file_name(&path),
+                loaded,
+            })
+        })
+    }
+
     pub(crate) fn dot_send(
         &mut self,
         target: &DotTarget,
         value: &str,
+        attachment: Option<&DotAttachment>,
         cx: &mut Context<Self>,
     ) -> bool {
         let value = value.trim();
         if !self.dot_matches(target)
             || target.question.is_some()
-            || value.is_empty()
+            || (value.is_empty() && attachment.is_none())
+            || (attachment.is_some() && self.remote_session().is_some())
             || value.starts_with(['!', '/'])
             || value.len() > 2048
             || value.chars().any(char::is_control)
         {
             return false;
         }
-        // Plain text shares the prompt path. Leave the main draft and attachments untouched.
-        self.prompt_history.record(value);
+        let (message, images) = match attachment.map(|a| &a.loaded) {
+            None => (value.to_owned(), vec![]),
+            Some(attachments::Loaded::Image(image)) => {
+                if !self.models.current.as_ref().is_some_and(|m| m.images) {
+                    return false;
+                }
+                (value.to_owned(), vec![image.clone()])
+            }
+            Some(attachments::Loaded::File(file)) => (
+                self.prompt_message(value, std::slice::from_ref(file)),
+                vec![],
+            ),
+        };
+        if !value.is_empty() {
+            self.prompt_history.record(value);
+        }
         self.list.scroll_to_end();
-        self.send_prompt(value.to_owned(), cx);
+        self.send_prompt_with(message, images, cx);
         cx.notify();
         true
     }
