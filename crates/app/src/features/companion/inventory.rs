@@ -1,27 +1,18 @@
-//! A read-only projection of the existing catalog, including the local server.
-//! No follow, snapshot, history, process, or network access during rendering.
+//! Conversation projection. No list requests, remote subscriptions, follow or launch.
 use super::*;
 use crate::features::remote::{self, SessionRef};
 use crate::features::session::SessionView;
-use pi_rpc::remote::relay::{Activity, SessionInfo};
+use pi_rpc::remote::relay::SessionInfo;
 
-fn status(fresh: bool, info: &SessionInfo) -> &'static str {
-    if !fresh {
-        return "dot.stale";
-    }
-    if info.hibernated {
-        return "dot.asleep";
-    }
-    if info.restored {
-        return "dot.interrupted";
-    }
-    match info.activity {
-        Some(Activity::Working) => "dot.working",
-        Some(Activity::Idle) => "dot.idle",
-        Some(Activity::Waiting) => "dot.waiting",
-        Some(Activity::Error) => "dot.failed",
-        None => "dot.unknown",
-    }
+fn activity(key: &'static str, cx: &App) -> Div {
+    let color = match key {
+        "dot.working" => ui::info(),
+        "dot.waiting" | "dot.interrupted" => ui::warning(),
+        "dot.failed" => ui::danger(),
+        "dot.idle" => ui::success(),
+        _ => ui::muted(),
+    };
+    h_flex().child(ui::chip(text(cx, key), color))
 }
 
 fn target(machine: &remote::Machine, info: &SessionInfo, private: bool) -> Option<SessionRef> {
@@ -36,88 +27,77 @@ fn target(machine: &remote::Machine, info: &SessionInfo, private: bool) -> Optio
     })
 }
 
-fn live(at: &SessionRef, cx: &App) -> bool {
-    if cx.global::<Surfaces>().private {
-        return false;
-    }
+fn remote_live(at: &SessionRef, cx: &App) -> bool {
     remote::get(cx).is_some_and(|remote| {
         remote.machines().iter().any(|m| {
             m.saved.fingerprint == at.machine
                 && m.sessions
                     .iter()
-                    .any(|s| s.id == at.session && target(m, s, false).as_ref() == Some(at))
+                    .any(|s| s.id == at.session && target(m, s, false).is_some() && !s.restored)
         })
     })
 }
 
-#[derive(Clone)]
-enum Destination {
-    Relay(SessionRef),
-    Direct(EntityId, u64),
+pub(super) fn selected(cx: &App) -> Option<Entity<SessionView>> {
+    cx.try_global::<Surfaces>()?
+        .workspace
+        .as_ref()?
+        .upgrade()?
+        .read(cx)
+        .dot_session()
 }
 
+#[derive(Clone)]
+struct Destination(EntityId, u64);
 impl Destination {
-    fn attached(&self, workspace: &Workspace, cx: &App) -> Option<Entity<SessionView>> {
-        match self {
-            Self::Relay(at) => workspace.dot_session(at, cx),
-            Self::Direct(id, conversation) => workspace
-                .direct_sessions(cx)
-                .into_iter()
-                .find(|s| s.entity_id() == *id && s.read(cx).conversation() == *conversation),
-        }
-    }
-
-    fn current(&self, workspace: &Workspace, cx: &App) -> bool {
-        !cx.global::<Surfaces>().private
-            && match self {
-                Self::Relay(at) => live(at, cx),
-                Self::Direct(..) => self.attached(workspace, cx).is_some(),
-            }
-    }
-
-    fn open(self, cx: &mut App) {
+    fn open(&self, files: bool, cx: &mut App) {
+        let at = self.clone();
         cx.defer(move |cx| {
+            let Some(session) = resolve(&at, cx) else {
+                return;
+            };
             let state = cx.global::<Surfaces>();
             let Some(workspace) = state.workspace.clone() else {
                 return;
             };
             let _ = state.main.update(cx, |_, window, cx| {
-                let _ = workspace.update(cx, |workspace, cx| {
-                    if !self.current(workspace, cx) {
-                        return;
-                    }
-                    match self {
-                        // Even on this machine, never use a launcher as a fallback.
-                        Self::Relay(at) => workspace.open_relay_session(at, true, window, cx),
-                        Self::Direct(id, _) => workspace.reveal_direct(id, window, cx),
-                    }
-                    request(Mode::Both, cx);
-                });
+                window.activate_window();
+                let _ = workspace.update(cx, |workspace, cx| workspace.dot_composer(window, cx));
+                if files && resolve(&at, cx).is_some() {
+                    session.update(cx, |s, cx| s.dot_files(window, cx));
+                }
+                request(Mode::Main, cx);
             });
         });
     }
 }
 
-fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> Div {
-    let session = cx
-        .global::<Surfaces>()
-        .workspace
-        .as_ref()
-        .and_then(WeakEntity::upgrade)
-        .and_then(|w| destination.attached(w.read(cx), cx));
-    let key = "dot.open";
-    let open = destination.clone();
-    let mut actions = h_flex().flex_wrap().gap_1().child(
-        ActionButton::new(("dot-open", index))
-            .small()
-            .label(text(cx, key))
-            .on_click(move |_, _, cx| open.clone().open(cx)),
-    );
+fn controls(destination: Destination, session: &Entity<SessionView>, cx: &App) -> Div {
+    let index = 0usize;
+    let view = session.read(cx);
+    let mut actions = h_flex().flex_wrap().gap_1();
+    if view.dot_target().is_some_and(|t| t.question.is_none()) {
+        let files = destination.clone();
+        actions = actions.child(
+            ActionButton::new("dot-files")
+                .small()
+                .icon(gpui_kit::assets::IconName::Paperclip)
+                .tooltip(text(cx, "dot.files"))
+                .on_click(move |_, _, cx| files.open(true, cx)),
+        );
+        if view.dot_voice() {
+            let voice = destination.clone();
+            actions = actions.child(
+                ActionButton::new("dot-voice")
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Mic)
+                    .tooltip(text(cx, "dot.voice"))
+                    .on_click(move |_, _, cx| voice.open(false, cx)),
+            );
+        }
+    }
     let quick = destination.clone();
-    if working
-        && let Some(session) = &session
-        && let Some((since, epoch)) = session.read(cx).dot_turn()
-    {
+    if let Some((since, epoch)) = session.read(cx).dot_turn() {
         let token = (session.entity_id(), since, epoch);
         let confirm = cx.global::<Surfaces>().armed == Some(token);
         let key = if confirm { "dot.confirm" } else { "dot.stop" };
@@ -127,19 +107,7 @@ fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> 
                 .danger()
                 .label(text(cx, key))
                 .on_click(move |_, _, cx| {
-                    let Some(workspace) = cx
-                        .global::<Surfaces>()
-                        .workspace
-                        .as_ref()
-                        .and_then(WeakEntity::upgrade)
-                    else {
-                        return;
-                    };
-                    let workspace = workspace.read(cx);
-                    if !destination.current(workspace, cx) {
-                        return;
-                    }
-                    let Some(session) = destination.attached(workspace, cx) else {
+                    let Some(session) = resolve(&destination, cx) else {
                         return;
                     };
                     if session.entity_id() != token.0
@@ -159,114 +127,68 @@ fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> 
                 }),
         );
     }
-    match session {
-        Some(session) => quick_controls(actions, quick, &session, index, cx),
-        None => actions,
-    }
+    quick_controls(actions, quick, session, index, cx)
 }
 
 pub(super) fn panel(cx: &App) -> impl IntoElement {
-    let private = cx.global::<Surfaces>().private;
     let mut list = v_flex().gap_2().p_2();
-    let mut count = 0usize;
-    if let Some(workspace) = cx
-        .global::<Surfaces>()
-        .workspace
-        .as_ref()
-        .and_then(WeakEntity::upgrade)
-    {
-        let direct = workspace.read(cx).direct_sessions(cx);
-        if !direct.is_empty() {
-            list = list.child(ui::section_label(text(cx, "dot.direct")));
-        }
-        for session in direct {
-            let view = session.read(cx);
-            let name = if private {
-                format!("{} {}", text(cx, "dot.session"), count + 1)
-            } else {
-                view.title()
-            };
-            let key = if view.needs_you() {
-                "dot.waiting"
-            } else if view.is_running() || view.is_running_shell() {
-                "dot.working"
-            } else {
-                "dot.idle"
-            };
-            let mut row = v_flex()
-                .gap_1()
-                .p_2()
-                .bg(ui::surface())
-                .rounded_lg()
-                .child(div().truncate().child(name))
-                .child(div().text_color(ui::muted()).child(text(cx, key)));
-            if !private {
-                row = row.child(controls(
-                    Destination::Direct(session.entity_id(), view.conversation()),
-                    count,
-                    view.is_running(),
-                    cx,
-                ));
-            }
-            list = list.child(row);
-            count += 1;
-        }
-    }
-    if let Some(remote) = remote::get(cx) {
-        for (i, machine) in remote.machines().iter().enumerate() {
-            let fresh = machine.has_current_inventory();
-            let heading = if private {
-                format!("{} {}", text(cx, "dot.machine"), i + 1)
-            } else if machine.saved.is_this_machine() {
-                text(cx, "dot.local")
-            } else {
-                format!("{} · {}", i + 1, machine.saved.name)
-            };
-            list = list.child(ui::section_label(heading));
-            if machine.sessions.is_empty() {
-                list = list.child(text(cx, if fresh { "dot.empty" } else { "dot.stale" }));
-            }
-            for (j, info) in machine.sessions.iter().enumerate() {
-                let name = if private || info.title.is_empty() {
-                    format!("{} {}", text(cx, "dot.session"), j + 1)
-                } else {
-                    info.title.clone()
-                };
-                let mut row = v_flex().gap_2().p_2().bg(ui::surface()).rounded_lg().child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(name))
-                        .child(
-                            div()
-                                .text_color(ui::muted())
-                                .child(text(cx, status(fresh, info))),
-                        ),
-                );
-                if let Some(at) = target(machine, info, private) {
-                    row = row.child(controls(
-                        Destination::Relay(at),
-                        count,
-                        info.activity == Some(Activity::Working) && !info.restored,
-                        cx,
-                    ));
-                }
-                list = list.child(row);
-                count += 1;
-            }
-        }
-    }
-    if !private && count > 0 {
+    if let Some(session) = selected(cx) {
+        let view = session.read(cx);
+        let private = cx.global::<Surfaces>().private;
+        let destination = Destination(session.entity_id(), view.conversation());
+        let available =
+            view.backend_up() && view.remote_session().is_none_or(|at| remote_live(at, cx));
+        let key = if !available {
+            "dot.stale"
+        } else if view.needs_you() {
+            "dot.waiting"
+        } else if view.is_running() || view.is_running_shell() {
+            "dot.working"
+        } else if view.dot_queued() {
+            "dot.queued"
+        } else if view.dot_error() {
+            "dot.failed"
+        } else {
+            "dot.idle"
+        };
+        let title = if private {
+            text(cx, "dot.session")
+        } else {
+            view.title()
+        };
         list = list.child(
-            div()
-                .text_color(ui::muted())
-                .child(text(cx, "dot.guidance")),
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().truncate().child(title))
+                .child(activity(key, cx)),
         );
+        if !private && available && view.dot_error() {
+            list = list.child(text(cx, "dot.guidance"));
+        } else if !private && available {
+            list = list.child(controls(destination, &session, cx));
+            for (user, body) in view.dot_messages() {
+                list = list.child(
+                    v_flex()
+                        .gap_1()
+                        .rounded_lg()
+                        .p_2()
+                        .bg(if user {
+                            ui::accent().opacity(0.12)
+                        } else {
+                            ui::surface()
+                        })
+                        .child(ui::section_label(text(
+                            cx,
+                            if user { "dot.you" } else { "dot.agent" },
+                        )))
+                        .child(div().whitespace_normal().child(body)),
+                );
+            }
+        }
+    } else {
+        list = list.child(text(cx, "dot.unknown"))
     }
-    if count == 0 && remote::get(cx).is_none_or(|r| r.machines().is_empty()) {
-        list = list.child(text(cx, "dot.unknown"));
-    }
-    list.id("dot-activity")
+    list.id("dot-conversation")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -283,12 +205,16 @@ pub(super) struct Quick {
 }
 
 fn resolve(destination: &Destination, cx: &App) -> Option<Entity<SessionView>> {
-    let workspace = cx.global::<Surfaces>().workspace.as_ref()?.upgrade()?;
-    let workspace = workspace.read(cx);
-    if !destination.current(workspace, cx) {
+    if cx.global::<Surfaces>().private {
         return None;
     }
-    destination.attached(workspace, cx)
+    let session = selected(cx)?;
+    let view = session.read(cx);
+    (session.entity_id() == destination.0
+        && view.conversation() == destination.1
+        && view.backend_up()
+        && view.remote_session().is_none_or(|at| remote_live(at, cx)))
+    .then_some(session)
 }
 
 impl Quick {
@@ -415,7 +341,8 @@ fn quick_controls(
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, SessionInfo, TestAppContext, remote, target};
+    use super::{SessionInfo, TestAppContext, remote, target};
+    use pi_rpc::remote::relay::Activity;
     #[gpui::test]
     fn gentle_dot_inventory_is_passive_and_revocable(cx: &mut TestAppContext) {
         use gentle_core::remote_machines::Machine;

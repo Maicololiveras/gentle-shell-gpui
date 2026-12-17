@@ -15,7 +15,9 @@ enum Mode {
 
 struct Surfaces {
     workspace: Option<WeakEntity<Workspace>>,
-    avatar: std::sync::Arc<Image>,
+    avatar: Option<std::sync::Arc<Image>>,
+    close: Option<Subscription>,
+    panel: bool,
     avatar_error: bool,
     private: bool,
     quick: Option<std::rc::Rc<inventory::Quick>>,
@@ -36,7 +38,9 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
         private: true,
         quick: None,
         armed: None,
-        avatar: avatar::load(),
+        avatar: None,
+        close: None,
+        panel: false,
         avatar_error: false,
         dot: None,
         opening: false,
@@ -44,6 +48,9 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
         failed: false,
         minimize: Window::minimize_window,
     });
+}
+
+fn subscribe(main: AnyWindowHandle, cx: &App) -> Subscription {
     cx.on_window_closed(move |cx, id| {
         let dot = cx.global::<Surfaces>().dot;
         if id == main.window_id() {
@@ -56,7 +63,6 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
             request(Mode::Main, cx);
         }
     })
-    .detach();
 }
 
 fn remove(dot: AnyWindowHandle, cx: &mut App) {
@@ -83,6 +89,9 @@ fn reconcile(cx: &mut App) {
         ..
     } = *cx.global::<Surfaces>();
     if wanted == Mode::Main {
+        let state = cx.global_mut::<Surfaces>();
+        state.close = None;
+        state.avatar = None;
         let _ = main.update(cx, |_, w, _| w.activate_window());
         if let Some(dot) = dot {
             cx.global_mut::<Surfaces>().dot = None;
@@ -98,9 +107,20 @@ fn reconcile(cx: &mut App) {
             _ => w.activate_window(),
         });
     } else if !opening {
-        cx.global_mut::<Surfaces>().opening = true;
+        let close = subscribe(main, cx);
+        let state = cx.global_mut::<Surfaces>();
+        state.close = Some(close);
+        state.opening = true;
+        if !state.private {
+            state.avatar = Some(avatar::load())
+        }
+        let initial = if state.panel {
+            expanded_size()
+        } else {
+            compact()
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, compact(), cx)),
+            window_bounds: Some(WindowBounds::centered(None, initial, cx)),
             titlebar: None,
             is_minimizable: false,
             app_id: Some("dev.gentle-shell.gpui".into()),
@@ -110,9 +130,7 @@ fn reconcile(cx: &mut App) {
             window.set_window_title(&text(cx, "dot.title"));
             cx.new(|cx| {
                 cx.observe_global::<crate::features::remote::Remote>(|this: &mut Dot, cx| {
-                    if this.expanded {
-                        cx.notify()
-                    }
+                    this.invalidate(cx)
                 })
                 .detach();
                 if let Some(workspace) = cx
@@ -121,14 +139,13 @@ fn reconcile(cx: &mut App) {
                     .as_ref()
                     .and_then(WeakEntity::upgrade)
                 {
-                    cx.observe(&workspace, |this: &mut Dot, _, cx| {
-                        if this.expanded {
-                            cx.notify()
-                        }
-                    })
-                    .detach();
+                    cx.observe(&workspace, |this: &mut Dot, _, cx| this.invalidate(cx))
+                        .detach();
                 }
-                Dot { expanded: false }
+                Dot {
+                    expanded: cx.global::<Surfaces>().panel,
+                    ..Default::default()
+                }
             })
         });
         cx.spawn(async move |cx| {
@@ -155,14 +172,27 @@ fn compact() -> Size<Pixels> {
     size(px(156.), px(76.))
 }
 
-pub fn settings(cx: &App) -> Div {
-    let mut page = v_flex()
-        .gap_3()
-        .child(ui::section_label(text(cx, "dot.title")))
-        .child(text(cx, "dot.description"));
-    let Some(state) = cx.try_global::<Surfaces>() else {
-        return page;
-    };
+pub(crate) struct Preferences {
+    pub modes: Div,
+    pub styles: Div,
+    pub avatar: Div,
+    pub private: bool,
+    pub failed: bool,
+}
+
+pub(crate) fn presentation(on: bool, cx: &mut App) {
+    let state = cx.global_mut::<Surfaces>();
+    state.armed = None;
+    state.quick = None;
+    state.private = on;
+    if !on && state.dot.is_some() {
+        state.avatar = Some(avatar::load())
+    }
+    cx.refresh_windows();
+}
+
+pub(crate) fn preferences(cx: &App) -> Option<Preferences> {
+    let state = cx.try_global::<Surfaces>()?;
     let mut row = h_flex().flex_wrap().gap_2();
     for (mode, key) in [
         (Mode::Main, "dot.main"),
@@ -178,49 +208,105 @@ pub fn settings(cx: &App) -> Div {
             button.secondary()
         });
     }
-    let choice = if state.private {
-        "settings.toggle.on"
-    } else {
-        "settings.toggle.off"
-    };
-    page = page
-        .child(row)
-        .child(
-            ActionButton::new("dot-privacy")
-                .label(format!(
-                    "{} · {}",
-                    text(cx, "dot.privacy"),
-                    text(cx, choice)
-                ))
-                .on_click(|_, _, cx| {
-                    let state = cx.global_mut::<Surfaces>();
-                    state.armed = None;
-                    state.quick = None;
-                    state.private = !state.private;
-                    cx.refresh_windows();
-                }),
-        )
-        .child(text(cx, "dot.privacyHelp"))
-        .child(avatar::controls(cx));
-    if state.private {
-        page = page.child(text(cx, "dot.hidden"));
+    let mut styles = h_flex().gap_2().flex_wrap();
+    for (panel, key) in [(false, "dot.orb"), (true, "dot.panel")] {
+        let button = ActionButton::new(key)
+            .label(text(cx, key))
+            .on_click(move |_, _, cx| {
+                let state = cx.global_mut::<Surfaces>();
+                state.panel = panel;
+                state.armed = None;
+                state.quick = None;
+                cx.refresh_windows();
+            });
+        styles = styles.child(if state.panel == panel {
+            button.primary()
+        } else {
+            button.secondary()
+        });
     }
-    if state.failed {
-        page = page.child(text(cx, "dot.error"));
-    }
-    page
+    Some(Preferences {
+        styles,
+        modes: row,
+        avatar: h_flex()
+            .gap_3()
+            .flex_wrap()
+            .child(
+                div().size(px(36.)).rounded_full().overflow_hidden().child(
+                    img(if state.private {
+                        avatar::rose()
+                    } else {
+                        state.avatar.clone().unwrap_or_else(avatar::load)
+                    })
+                    .size_full(),
+                ),
+            )
+            .child(avatar::controls(cx)),
+        private: state.private,
+        failed: state.failed,
+    })
 }
 
+fn expanded_size() -> Size<Pixels> {
+    size(px(360.), px(440.))
+}
+
+#[derive(Default)]
 struct Dot {
     expanded: bool,
+    style: Option<bool>,
+    observing: Option<(EntityId, Subscription)>,
+    pending: bool,
+}
+impl Dot {
+    fn invalidate(&mut self, cx: &mut Context<Self>) {
+        if !self.expanded || self.pending {
+            return;
+        }
+        self.pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending = false;
+                if this.expanded {
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for Dot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = cx.try_global::<Surfaces>().is_some_and(|s| s.panel);
+        if let Some(previous) = self.style.replace(style)
+            && style != previous
+        {
+            self.expanded = style;
+            window.resize(if style { expanded_size() } else { compact() });
+        }
+        let selected = if self.expanded {
+            inventory::selected(cx)
+        } else {
+            None
+        };
+        if selected.as_ref().map(Entity::entity_id) != self.observing.as_ref().map(|pair| pair.0) {
+            self.observing = selected.map(|s| {
+                (
+                    s.entity_id(),
+                    cx.observe(&s, |this, _, cx| this.invalidate(cx)),
+                )
+            });
+        }
         let avatar = cx
             .try_global::<Surfaces>()
             .filter(|s| !s.private)
-            .map_or_else(avatar::rose, |s| s.avatar.clone());
+            .map_or_else(avatar::rose, |s| {
+                s.avatar.clone().unwrap_or_else(avatar::rose)
+            });
         let bar = h_flex()
             .justify_center()
             .gap_1()
@@ -242,7 +328,7 @@ impl Render for Dot {
                         cx.global_mut::<Surfaces>().armed = None;
                         cx.global_mut::<Surfaces>().quick = None;
                         window.resize(if this.expanded {
-                            size(px(360.), px(440.))
+                            expanded_size()
                         } else {
                             compact()
                         });
@@ -257,6 +343,8 @@ impl Render for Dot {
             );
         let mut panel = v_flex()
             .size_full()
+            .text_sm()
+            .p_2()
             .bg(ui::panel())
             .text_color(ui::fg())
             .justify_center()
@@ -291,7 +379,10 @@ mod tests {
         cx.update(gpui_kit::init);
         let task = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| Dot { expanded: true })
+                cx.new(|_| Dot {
+                    expanded: true,
+                    ..Default::default()
+                })
             })
         });
         let (main, view) = cx.foreground_executor().block_test(task).unwrap();
@@ -299,6 +390,9 @@ mod tests {
         drop(view);
         cx.update(|cx| {
             install(main, None, cx);
+            let state = cx.global::<Surfaces>();
+            assert!(state.close.is_none() && state.avatar.is_none() && state.dot.is_none());
+            assert_eq!(cx.windows().len(), 1);
             // GPUI's TestWindow::minimize is unimplemented. Exercise real window creation and removal with a no-op OS call.
             cx.global_mut::<Surfaces>().minimize = |_| {};
         });
@@ -314,6 +408,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             assert!(cx.global::<Surfaces>().wanted == Mode::Main);
+            assert!(cx.global::<Surfaces>().close.is_none());
             assert_eq!(cx.windows().len(), 1);
             cx.global_mut::<Surfaces>().wanted = Mode::Bubble;
             finish_open(None, cx);

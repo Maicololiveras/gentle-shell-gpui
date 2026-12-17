@@ -90,13 +90,13 @@ fn apply(image: Option<Arc<Image>>, cx: &mut App) {
     let state = cx.global_mut::<Surfaces>();
     state.avatar_error = image.is_none();
     if let Some(image) = image {
-        state.avatar = image;
+        state.avatar = Some(image);
     }
     cx.refresh_windows();
 }
 
 pub(super) fn controls(cx: &App) -> Div {
-    let mut controls = v_flex().gap_2().child(text(cx, "dot.limits")).child(
+    let mut controls = v_flex().gap_2().child(
         h_flex()
             .gap_2()
             .flex_wrap()

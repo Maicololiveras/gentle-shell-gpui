@@ -36,17 +36,41 @@ def fixture():
     for line in sys.stdin:
         request = json.loads(line)
         command = request["type"]
+        if command in {
+            "set_model",
+            "set_thinking_level",
+            "login",
+            "auth",
+            "apply_profile",
+            "voice_start",
+            "voice_toggle",
+        } or command.startswith("voice_"):
+            trace("unexpected-" + command)
         if command == "extension_ui_response":
             assert request["id"] == "question" and request["confirmed"] is False
             trace("declined")
             emit(type="agent_end", messages=[])
             emit(type="agent_settled")
+            for i in range(64):
+                emit(type="queue_update", steering=[f"waiting-{i}"], followUp=["later"])
+            for _ in range(500):
+                if (root / "drain").exists():
+                    break
+                time.sleep(0.02)
+            (root / "drained").write_text(str(time.monotonic_ns()))
+            emit(type="queue_update", steering=[], followUp=[])
             continue
         data = {
             "get_state": {
                 "sessionId": "dot-fixture",
                 "sessionFile": str(root / "session.jsonl"),
                 "isStreaming": False,
+                "model": {
+                    "id": "simulated",
+                    "provider": "test-connector",
+                    "name": "Fixture",
+                },
+                "thinkingLevel": "high",
             },
             "get_messages": {"messages": []},
             "get_available_models": {"models": []},
@@ -63,6 +87,7 @@ def fixture():
             trace("unexpected-stop")
         if command == "prompt" and request.get("message") == "hello":
             trace("hello")
+            (root / "asked").write_text(str(time.monotonic_ns()))
             emit(type="agent_start")
             emit(
                 type="extension_ui_request",
@@ -146,6 +171,7 @@ def smoke(root):
         GPUI_KIT_DRIVER="stdin",
         GPUI_KIT_DRIVER_FOREGROUND="1",
     )
+    started = time.monotonic_ns()
     process = subprocess.Popen(
         [app, folder, "-p", "dot-test"],
         env=env,
@@ -165,6 +191,14 @@ def smoke(root):
         return result
 
     try:
+        if "--idle" in sys.argv:
+            for _ in range(120):
+                if drive("windows")["windows"]:
+                    break
+                drive("wait 20")
+            else:
+                raise AssertionError("No main window")
+            startup = (time.monotonic_ns() - started) / 1e6
         drive("wait 1800")
         initial = drive("windows")["windows"]
         assert len(initial) == 1
@@ -184,6 +218,36 @@ def smoke(root):
         else:
             print([e.get("label") for e in drive("find role:button")["elements"]])
             raise AssertionError("The isolated agent did not start its turn")
+        if "--idle" in sys.argv:
+            (root / "release").touch()
+            drive("wait 2500")
+            proc = Path("/proc") / str(process.pid)
+
+            def cpu():
+                values = (proc / "stat").read_text().split()
+                return (int(values[13]) + int(values[14])) / os.sysconf("SC_CLK_TCK")
+
+            t0 = time.monotonic()
+            before = cpu()
+            time.sleep(5)
+            usage = (cpu() - before) * 100 / (time.monotonic() - t0)
+            rss = (
+                int((proc / "statm").read_text().split()[1])
+                * os.sysconf("SC_PAGE_SIZE")
+                / 1048576
+            )
+            print(
+                "IDLE",
+                target,
+                round(startup, 1),
+                round(usage, 2),
+                round(rss, 1),
+                len(list((proc / "fd").iterdir())),
+                len(list((proc / "task").iterdir())),
+            )
+            assert len(drive("windows")["windows"]) == 1
+            drive("quit")
+            return
         drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
         drive("wait 400")
         drive("key escape")
@@ -205,11 +269,71 @@ def smoke(root):
         drive("wait 500")
 
         drive('click label:"Gentle Dot"')
+        assert len(drive("windows")["windows"]) == 1
         drive('click label:"Both windows"')
         drive("wait 700")
         both = drive("windows")["windows"]
         assert len(both) == 2 and all(w["visible"] for w in both)
         drive(f"target {main}")
+        drive('click label:"Compact panel"')
+        drive("wait 600")
+        assert (
+            next(w for w in drive("windows")["windows"] if w["id"] != main)["height"]
+            > 300
+        )
+        if "--theme" in sys.argv:
+            # Only in an isolated Xvfb display. Sample a background pixel in each
+            # sandbox window, never the root window or a user desktop.
+            def pixel(size, point):
+                tree = subprocess.check_output(
+                    ["xwininfo", "-root", "-tree"], text=True
+                )
+                matches = [
+                    line.split()[0]
+                    for line in tree.splitlines()
+                    if size in line and '"dev.gentle-shell.gpui"' in line
+                ]
+                assert len(matches) == 1
+                return subprocess.check_output(
+                    [
+                        "import",
+                        "-window",
+                        matches[0],
+                        "-crop",
+                        "1x1" + point,
+                        "-depth",
+                        "8",
+                        "rgb:-",
+                    ]
+                )
+
+            def colors():
+                return pixel("1280x820", "+1050+150"), pixel("360x440", "+15+300")
+
+            drive('click label:"Appearance"')
+            drive("wait 500")
+            drive('click label:"Themes"')
+            drive("wait 700")
+            before = colors()
+            drive("click 461 673")
+            drive("wait 900")
+            after = colors()
+            print("THEME", before, after)
+            assert all(
+                len(a) == len(b) == 3 and min(b) > max(a) + 80
+                for a, b in zip(before, after)
+            )
+            assert {w["id"] for w in drive("windows")["windows"]} == {
+                w["id"] for w in both
+            }
+            drive("quit")
+            return
+        drive('click label:"Bubble"')
+        drive("wait 600")
+        assert (
+            next(w for w in drive("windows")["windows"] if w["id"] != main)["height"]
+            < 200
+        )
         for cycle in range(2):
             if cycle:
                 drive("click id:dot-privacy")
@@ -227,6 +351,8 @@ def smoke(root):
             drive('click label:"Toggle activity"')
             drive("wait 500")
             if cycle == 0:
+                assert drive("find id:dot-files")["count"] == 0
+                assert drive("find id:dot-voice")["count"] == 0
                 for label in ["Open", "Stop", "Message", "Review request"]:
                     assert drive(f'find label:"{label}"')["count"] == 0
             else:
@@ -267,17 +393,45 @@ def smoke(root):
         drive(f"target {dot['id']}")
         drive('click label:"Toggle activity"')
         drive("wait 500")
+        assert drive("find id:dot-files")["count"] == 1
+        assert drive("find id:dot-voice")["count"] == 0
         drive('click label:"Message"')
         drive("wait 500")
         drive("type hello")
         drive("wait 400")
+        send_start = time.monotonic_ns()
         drive('click label:"Send message"')
-        drive("wait 1000")
+        for _ in range(100):
+            if drive('find label:"Review request"')["count"]:
+                break
+            drive("wait 25")
+        else:
+            raise AssertionError("No confirmation")
+        visible = time.monotonic_ns()
+        asked = int((root / "asked").read_text())
+        print(
+            "LATENCY_MS click_to_worker",
+            (asked - send_start) / 1e6,
+            "worker_to_review",
+            (visible - asked) / 1e6,
+        )
         drive('click label:"Review request"')
         drive("wait 400")
         drive('click label:"no"')
         drive("wait 800")
         assert drive('find label:"Review request"')["count"] == 0
+        assert drive('find label:"Message"')["count"] == 0
+        (root / "drain").touch()
+        for _ in range(100):
+            if drive('find label:"Message"')["count"]:
+                break
+            drive("wait 25")
+        else:
+            raise AssertionError("Queue did not drain")
+        print(
+            "QUEUE_MS drained_to_ready",
+            (time.monotonic_ns() - int((root / "drained").read_text())) / 1e6,
+        )
         drive("click id:restore-main")
         drive(f"target {main}")
         drive("wait 600")
@@ -302,6 +456,7 @@ def smoke(root):
         if (root / "events").exists():
             print((root / "events").read_text(), flush=True)
         (root / "release").touch()
+        (root / "drain").touch()
         if process.poll() is None:
             process.stdin.close()
             try:

@@ -8935,13 +8935,64 @@ fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext)
         view.transcript.running = false;
         view.conversation += 1;
         assert!(!view.dot_send(&target, "stale", cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.apply_state(
+            &json!({"model":{"provider":"test-connector","id":"simulated"},"thinkingLevel":"high"}),
+        );
+        let previous = view.dot_target().unwrap();
+        view.set_session_profile(Some("other".into()), cx);
+        assert!(!view.dot_send(&previous, "changed profile", cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.models.thinking = "low".into();
+        assert!(!view.dot_send(&previous, "changed thinking", cx));
+        view.models.thinking = "high".into();
+        view.models.current.as_mut().unwrap().provider = "other".into();
+        assert!(!view.dot_send(&previous, "changed provider", cx));
+        view.models.current.as_mut().unwrap().provider = "test-connector".into();
+        assert!(!view.dot_voice());
+        view.activity.queue = gentle_core::message_queue::parse(&json!({"steering":["queued"]}));
+        assert!(!view.dot_send(&previous, "queued", cx));
+        view.activity.queue.clear();
+        assert!(view.dot_matches(&previous));
         let target = view.dot_target().unwrap();
         assert!(view.dot_send(&target, "hello", cx));
         assert!(!view.dot_send(&target, "duplicate", cx));
+        assert_eq!(view.session_profile(), Some("fixture"));
+        assert_eq!(view.models.current.as_ref().unwrap().id, "simulated");
+        assert_eq!(view.models.thinking, "high");
     });
     backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
     let commands = read_commands(&backend);
     backend.stop(&view, cx);
     assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
     assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[gpui::test]
+fn gentle_dot_shows_only_conversation_text_and_blocks_failed_prompts(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| {
+        view.transcript.items.push(Item::User {
+            text: "hello".into(),
+            images: vec![],
+        });
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![
+                Block::Thinking("hidden".into()),
+                Block::Text("world".into()),
+                Block::ToolCall,
+            ],
+            streaming: false,
+            error: None,
+        });
+        assert_eq!(
+            view.dot_messages(),
+            vec![(false, "world".into()), (true, "hello".into())]
+        );
+        view.transcript
+            .notice(NoticeLevel::Error, "simulated connector revoked".into());
+        assert!(view.dot_error());
+        assert!(view.dot_target().is_none());
+    });
 }

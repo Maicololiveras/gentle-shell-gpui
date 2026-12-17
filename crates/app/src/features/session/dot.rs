@@ -10,6 +10,9 @@ pub(crate) struct DotTarget {
     link: WeakLink,
     conversation: u64,
     epoch: u64,
+    profile: Option<String>,
+    model: Option<(String, String)>,
+    thinking: String,
     pub(crate) question: Option<(String, String, String)>,
 }
 
@@ -21,11 +24,29 @@ impl SessionView {
         }
     }
 
+    pub(crate) fn dot_error(&self) -> bool {
+        use gentle_core::transcript::{Item, NoticeLevel};
+        matches!(
+            self.transcript.items.last(),
+            Some(
+                Item::Notice {
+                    level: NoticeLevel::Error,
+                    ..
+                } | Item::Assistant { error: Some(_), .. }
+            )
+        )
+    }
+
+    pub(crate) fn dot_queued(&self) -> bool {
+        !self.activity.queue.is_empty() || self.edit_waiting()
+    }
+
     fn dot_ready(&self) -> bool {
         !self.stoppable()
+            && !self.dot_error()
             && !self.needs_you()
             && !self.fork_pending
-            && !self.edit_waiting()
+            && !self.dot_queued()
             && !self.voice_send_pending
             && !self.desktop.voice().recording()
             && self.live.stopping.is_none()
@@ -49,6 +70,13 @@ impl SessionView {
             link: self.link()?.downgrade(),
             conversation: self.conversation(),
             epoch: self.dot_epoch()?,
+            profile: self.session_profile().map(str::to_owned),
+            model: self
+                .models
+                .current
+                .as_ref()
+                .map(|m| (m.provider.clone(), m.id.clone())),
+            thinking: self.models.thinking.clone(),
             question,
         })
     }
@@ -57,6 +85,9 @@ impl SessionView {
         self.link().is_some_and(|link| target.link.is(&link))
             && self.dot_target().is_some_and(|now| {
                 now.epoch == target.epoch
+                    && now.profile == target.profile
+                    && now.model == target.model
+                    && now.thinking == target.thinking
                     && now.conversation == target.conversation
                     && now.question == target.question
             })
@@ -96,5 +127,49 @@ impl SessionView {
         if target.question.is_some() && self.dot_matches(target) {
             self.answer_dialog(UiAnswer::Confirmed(answer), window, cx);
         }
+    }
+}
+
+impl SessionView {
+    pub(crate) fn dot_voice(&self) -> bool {
+        self.desktop.voice().available() && self.dot_ready()
+    }
+
+    pub(crate) fn dot_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dot_ready() && self.dot_epoch().is_some() && self.backend.is_ready() {
+            self.pick_attachments(window, cx);
+        }
+    }
+
+    /// Bounded preview of the newest visible messages. Never include thinking or tool output.
+    pub(crate) fn dot_messages(&self) -> Vec<(bool, String)> {
+        use gentle_core::transcript::{Block, Item};
+        self.transcript
+            .items
+            .iter()
+            .rev()
+            .take(32)
+            .filter_map(|item| {
+                let (user, body) = match item {
+                    Item::User { text, .. } => (true, text.chars().take(512).collect::<String>()),
+                    Item::Assistant { blocks, .. } => (
+                        false,
+                        blocks
+                            .iter()
+                            .take(32)
+                            .filter_map(|b| match b {
+                                Block::Text(t) => Some(t.as_str()),
+                                _ => None,
+                            })
+                            .flat_map(str::chars)
+                            .take(1024)
+                            .collect(),
+                    ),
+                    _ => return None,
+                };
+                (!body.is_empty()).then_some((user, body))
+            })
+            .take(6)
+            .collect()
     }
 }
