@@ -14,7 +14,9 @@ With presentation mode off, **Message** sends a single line of plain text (up to
 
 **Review request** shows a pending confirmation. Yes and no answer that exact request through the normal session dialog. Cancel dismisses the card without responding. Other requests stay in the main app. **Stop** requires a second click on the same attached turn. Temporary compact input clears on mode changes and closing. Quitting still uses the ordinary shutdown rules.
 
-The paperclip picks one local file into the compact draft. Review or remove it before sending. Images require a model with image input and use the host’s image size and format checks. Other files are sent as path references, rechecked for existence, size and canonical path. Use the main composer for remote machines and multiple files. When the session advertises voice, the microphone shortcut returns to the main composer. Start and stop there using the host's existing recording indicator and consent flow. Dot never opens the microphone itself.
+The paperclip picks one local file into the compact draft. Review or remove it before sending. Images require a model with image input and use the host’s image size and format checks. Other files are sent as path references, rechecked for existence, size and canonical path. Use the main composer for remote machines and multiple files.
+
+For local sessions with an installed speech model and start, stop and cancel capabilities, click the microphone to dictate. Stop and transcribe appends the final text to the compact draft for review. Cancel discards that recording. Changing sessions or closing the panel clears the compact draft and requests cancellation. The main draft stays independent. If voice is advertised but requires setup, use the main composer. No audio goes into the agent prompt.
 
 ## Reproduce
 

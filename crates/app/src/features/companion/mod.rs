@@ -70,9 +70,9 @@ fn remove(dot: AnyWindowHandle, cx: &mut App) {
 }
 
 fn request(mode: Mode, cx: &mut App) {
+    inventory::clear(cx);
     let state = cx.global_mut::<Surfaces>();
     state.armed = None;
-    state.quick = None;
     state.wanted = mode;
     state.failed = false;
     // Window events can arrive from either surface while it is borrowed.
@@ -139,8 +139,11 @@ fn reconcile(cx: &mut App) {
                     .as_ref()
                     .and_then(WeakEntity::upgrade)
                 {
-                    cx.observe(&workspace, |this: &mut Dot, _, cx| this.invalidate(cx))
-                        .detach();
+                    cx.observe(&workspace, |this: &mut Dot, _, cx| {
+                        inventory::reconcile_draft(None, cx);
+                        this.invalidate(cx)
+                    })
+                    .detach();
                 }
                 Dot {
                     expanded: cx.global::<Surfaces>().panel,
@@ -181,9 +184,9 @@ pub(crate) struct Preferences {
 }
 
 pub(crate) fn presentation(on: bool, cx: &mut App) {
+    inventory::clear(cx);
     let state = cx.global_mut::<Surfaces>();
     state.armed = None;
-    state.quick = None;
     state.private = on;
     if !on && state.dot.is_some() {
         state.avatar = Some(avatar::load())
@@ -216,7 +219,7 @@ pub(crate) fn preferences(cx: &App) -> Option<Preferences> {
                 let state = cx.global_mut::<Surfaces>();
                 state.panel = panel;
                 state.armed = None;
-                state.quick = None;
+                inventory::clear(cx);
                 cx.refresh_windows();
             });
         styles = styles.child(if state.panel == panel {
@@ -288,6 +291,7 @@ impl Render for Dot {
             self.expanded = style;
             window.resize(if style { expanded_size() } else { compact() });
         }
+        inventory::reconcile_draft(Some(window), cx);
         let selected = if self.expanded {
             inventory::selected(cx)
         } else {
@@ -326,7 +330,7 @@ impl Render for Dot {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.expanded = !this.expanded;
                         cx.global_mut::<Surfaces>().armed = None;
-                        cx.global_mut::<Surfaces>().quick = None;
+                        inventory::clear(cx);
                         window.resize(if this.expanded {
                             expanded_size()
                         } else {

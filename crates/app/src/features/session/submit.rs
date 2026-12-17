@@ -61,6 +61,9 @@ impl SessionView {
         // A send while recording cuts the transcription: the recognized text
         // commits over the provisional region and submits once its decode
         // lands. A second send while the cut awaits starts nothing.
+        if self.dot_dictation.is_some() {
+            return;
+        }
         if self.desktop.voice().recording() {
             self.voice_send_cut(cx);
             return;

@@ -97,12 +97,33 @@ fn controls(destination: Destination, session: &Entity<SessionView>, cx: &App) -
         );
         if view.dot_voice() {
             let voice = destination.clone();
+            let local_mic = view.compact_mic();
+            let expected = view.dot_target().unwrap();
             actions = actions.child(
                 ActionButton::new("dot-voice")
                     .small()
                     .icon(gpui_kit::assets::IconName::Mic)
-                    .tooltip(text(cx, "dot.voice"))
-                    .on_click(move |_, _, cx| voice.open(false, cx)),
+                    .tooltip(text(
+                        cx,
+                        if local_mic {
+                            "dot.dictate"
+                        } else {
+                            "dot.voice"
+                        },
+                    ))
+                    .on_click(move |_, window, cx| {
+                        if !local_mic {
+                            voice.open(false, cx);
+                            return;
+                        }
+                        if let Some(q) = Quick::begin(&voice, &expected, window, cx)
+                            && !q.busy.get()
+                            && let Some(session) = q.current(&voice, cx)
+                        {
+                            session.update(cx, |s, cx| s.start_dictation(q.mic.clone(), cx));
+                            cx.refresh_windows();
+                        }
+                    }),
             );
         }
     }
@@ -204,12 +225,14 @@ pub(super) fn panel(cx: &App) -> impl IntoElement {
         .overflow_y_scroll()
 }
 
-use crate::features::session::{DotAttachment, DotTarget};
+use crate::features::session::{DotAttachment, DotDictation, DotTarget};
 use gpui_kit::component::input::{Input, InputState};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub(super) struct Quick {
+    session: WeakEntity<SessionView>,
+    mic: Rc<DotDictation>,
     id: EntityId,
     target: DotTarget,
     input: Option<Entity<InputState>>,
@@ -229,6 +252,46 @@ fn resolve(destination: &Destination, cx: &App) -> Option<Entity<SessionView>> {
         && view.backend_up()
         && view.remote_session().is_none_or(|at| remote_live(at, cx)))
     .then_some(session)
+}
+
+pub(super) fn clear(cx: &mut App) {
+    if let Some(q) = cx.global_mut::<Surfaces>().quick.take() {
+        let _ = q
+            .session
+            .update(cx, |s, cx| s.finish_dictation(&q.mic, true, cx));
+    }
+}
+
+pub(super) fn reconcile_draft(window: Option<&mut Window>, cx: &mut App) {
+    let Some(q) = cx.try_global::<Surfaces>().and_then(|s| s.quick.clone()) else {
+        return;
+    };
+    let Some(session) = selected(cx) else {
+        clear(cx);
+        return;
+    };
+    let at = Destination(session.entity_id(), session.read(cx).conversation());
+    if q.current(&at, cx).is_none() {
+        clear(cx);
+        return;
+    }
+    if let Some(window) = window
+        && let Some(input) = &q.input
+        && let Some(words) = q.mic.take()
+    {
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !words.is_empty() {
+            input.update(cx, |i, cx| {
+                let value = i.value();
+                let separator = if value.is_empty() || value.ends_with(char::is_whitespace) {
+                    ""
+                } else {
+                    " "
+                };
+                i.set_value(format!("{value}{separator}{words}"), window, cx);
+            });
+        }
+    }
 }
 
 impl Quick {
@@ -259,6 +322,8 @@ impl Quick {
             window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         let q = Rc::new(Self {
+            session: session.downgrade(),
+            mic: Rc::default(),
             id: session.entity_id(),
             target,
             input,
@@ -268,7 +333,8 @@ impl Quick {
         });
         let state = cx.global_mut::<Surfaces>();
         state.armed = None;
-        state.quick = Some(q.clone());
+        clear(cx);
+        cx.global_mut::<Surfaces>().quick = Some(q.clone());
         cx.refresh_windows();
         Some(q)
     }
@@ -459,6 +525,42 @@ fn quick_controls(
         if active.failed.get() {
             card = card.child(text(cx, "dot.invalid"));
         }
+    }
+    if session.read(cx).dictating(&active.mic) {
+        let mut row = h_flex().gap_1().flex_wrap();
+        let recording = session.read(cx).dot_recording();
+        row = row.child(ui::chip(
+            text(
+                cx,
+                if recording {
+                    "dot.recording"
+                } else {
+                    "dot.processing"
+                },
+            ),
+            ui::warning(),
+        ));
+        for (discard, key) in [
+            (false, "dot.transcribe"),
+            (true, "session.dialogs.hint_cancel"),
+        ] {
+            if !discard && !recording {
+                continue;
+            }
+            let q = active.clone();
+            let at = destination.clone();
+            row = row.child(
+                ActionButton::new(key)
+                    .small()
+                    .label(text(cx, key))
+                    .on_click(move |_, _, cx| {
+                        if let Some(session) = q.current(&at, cx) {
+                            session.update(cx, |s, cx| s.finish_dictation(&q.mic, discard, cx));
+                        }
+                    }),
+            );
+        }
+        return card.child(row);
     }
     let mut buttons = h_flex().gap_1();
     let options: &[(&'static str, Option<bool>)] =

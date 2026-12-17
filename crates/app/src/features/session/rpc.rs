@@ -436,6 +436,15 @@ impl SessionView {
                 });
             }
         }
+        if self.dot_dictation.is_some() {
+            // Never stream provisional or final Dot text into the main draft.
+            if applied.transcript.as_ref().is_some_and(|t| t.truncated) {
+                let note = language::text(cx, "session.voice.truncated");
+                self.toast(Notification::warning(note), cx);
+            }
+            self.route_dictation(applied.transcript.map(|t| t.text), cx);
+            return;
+        }
         if let Some(partial) = applied.partial {
             self.in_window(cx, move |this, window, cx| {
                 this.voice_write_partial(partial, window, cx);
