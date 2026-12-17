@@ -13,7 +13,9 @@ from pathlib import Path
 def fixture():
     if "--mode" not in sys.argv:
         if any("printf %s" in x and "$HOME" in x for x in sys.argv):
-            print(Path(__file__).parent)
+            # The simulated command host speaks POSIX, even on a Windows desktop.
+            # Its virtual filesystem is never accessed on the real machine.
+            print("/fixture")
             return
         print(
             "/fixture/gentle-shell"
@@ -157,15 +159,32 @@ def smoke(root):
         if drive('find label:"Open agent"').get("count"):
             drive('click label:"Open agent"')
             drive("wait 4000")
+        for _ in range(30):
+            if (root / "events").exists() and "working" in (
+                root / "events"
+            ).read_text():
+                break
+            drive("wait 500")
+        else:
+            print([e.get("label") for e in drive("find role:button")["elements"]])
+            raise AssertionError("The isolated agent did not start its turn")
         drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
         drive("wait 400")
         drive("key escape")
         drive("wait 600")
-        drive("click role:multilinetextinput")
-        drive("wait 600")
-        drive("type draft")
-        drive("wait 800")
-        assert drive("find role:multilinetextinput")["elements"][0]["value"] == "draft"
+        for _ in range(3):
+            drive("click role:multilinetextinput")
+            drive("wait 600")
+            field = drive("find role:multilinetextinput")["elements"][0]
+            if not field["focused"]:
+                continue
+            if field["value"] == "":
+                drive("type draft")
+                drive("wait 800")
+            if drive("find role:multilinetextinput")["elements"][0]["value"] == "draft":
+                break
+        else:
+            raise AssertionError("Could not seed the composer draft")
         drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
         drive("wait 500")
 

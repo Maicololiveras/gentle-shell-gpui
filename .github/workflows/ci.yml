@@ -29,7 +29,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # The fork's arm64 job could not acquire a runner. Keep main and
+        # pull requests on their original image and test this branch on Intel.
+        os:
+          - ${{ github.ref == 'refs/heads/integration/gentle-dot-native' && 'macos-15-intel' || 'macos-latest' }}
+          - ubuntu-latest
+          - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
