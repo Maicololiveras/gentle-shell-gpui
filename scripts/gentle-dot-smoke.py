@@ -1,0 +1,257 @@
+"""Run the debug Kit driver against a temporary profile and synthetic RPC peer."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def fixture():
+    if "--mode" not in sys.argv:
+        if any("printf %s" in x and "$HOME" in x for x in sys.argv):
+            print(Path(__file__).parent)
+            return
+        print(
+            "/fixture/gentle-shell"
+            if "command -v gentle-shell" in sys.argv
+            else "5.3.0"
+        )
+        return
+    root = Path(__file__).parent
+
+    def trace(name):
+        with (root / "events").open("a", encoding="utf-8") as log:
+            print(os.getpid(), name, file=log)
+
+    def emit(**values):
+        print(json.dumps(values), flush=True)
+
+    trace("started")
+    for line in sys.stdin:
+        request = json.loads(line)
+        command = request["type"]
+        data = {
+            "get_state": {
+                "sessionId": "dot-fixture",
+                "sessionFile": str(root / "session.jsonl"),
+                "isStreaming": False,
+            },
+            "get_messages": {"messages": []},
+            "get_available_models": {"models": []},
+            "get_commands": {"commands": []},
+        }.get(command, {})
+        emit(
+            type="response",
+            id=request.get("id"),
+            command=command,
+            success=True,
+            data=data,
+        )
+        if command in {"abort", "clear_queue", "abort_bash"}:
+            trace("unexpected-stop")
+        if command == "prompt" and request.get("message") == "draft":
+            trace("draft")
+        if command == "prompt" and request.get("message") == "dot-test":
+            emit(type="agent_start")
+            trace("working")
+            for _ in range(1200):
+                if (root / "release").exists():
+                    break
+                time.sleep(0.1)
+            emit(type="agent_end", messages=[])
+            emit(type="agent_settled")
+            trace("finished")
+
+
+def smoke(root):
+    exe = ".exe" if os.name == "nt" else ""
+    target = Path(os.environ.get("DOT_TEST_BIN", "target/debug")).resolve()
+    app = target / ("gentle-shell-gpui" + exe)
+    server = target / ("gentle-shell-server" + exe)
+    assert app.is_file() and server.is_file()
+    peer = root / "fixture.py"
+    shutil.copyfile(__file__, peer)
+    folder = root / "workspace"
+    folder.mkdir()
+    if "--command" in sys.argv:
+        (root / "data").mkdir()
+        (root / "data/settings.json").write_text(
+            json.dumps(
+                {
+                    "backend": {
+                        "kind": "command",
+                        "prefix": [sys.executable, str(peer), "--fixture"],
+                    }
+                }
+            )
+        )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        in {
+            "PATH",
+            "SystemRoot",
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_DIRS",
+            "VK_DRIVER_FILES",
+            "LD_LIBRARY_PATH",
+            "LANG",
+            "DOT_TEST_ROOT",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+        }
+    }
+    env.update(
+        HOME=str(root),
+        APPDATA=str(root),
+        LOCALAPPDATA=str(root),
+        USERPROFILE=str(root),
+        GENTLE_SHELL_BIN=sys.executable,
+        GENTLE_SHELL_ARGS=f'"{peer}" --fixture',
+        GENTLE_SHELL_HOME=str(root / "agent"),
+        GENTLE_SHELL_NO_AUTO_SETUP="1",
+        GENTLE_SHELL_GPUI_DATA_DIR=str(root / "data"),
+        GENTLE_SHELL_SERVER_DIR=str(root / "data/server"),
+        GPUI_KIT_DRIVER="stdin",
+        GPUI_KIT_DRIVER_FOREGROUND="1",
+    )
+    process = subprocess.Popen(
+        [app, folder, "-p", "dot-test"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+
+    def drive(command):
+        print(">", command, flush=True)
+        print(command, file=process.stdin, flush=True)
+        line = process.stdout.readline()
+        print(line[:320], flush=True)
+        result = json.loads(line)
+        assert result.get("ok"), result
+        return result
+
+    try:
+        drive("wait 1800")
+        initial = drive("windows")["windows"]
+        assert len(initial) == 1
+        main = initial[0]["id"]
+        if drive('find label:"Skip for now"').get("count"):
+            drive('click label:"Skip for now"')
+        drive("wait 3000")
+        if drive('find label:"Open agent"').get("count"):
+            drive('click label:"Open agent"')
+            drive("wait 4000")
+        drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
+        drive("wait 400")
+        drive("key escape")
+        drive("wait 600")
+        drive("click role:multilinetextinput")
+        drive("wait 600")
+        drive("type draft")
+        drive("wait 800")
+        assert drive("find role:multilinetextinput")["elements"][0]["value"] == "draft"
+        drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
+        drive("wait 500")
+
+        drive('click label:"Gentle Dot"')
+        drive('click label:"Both windows"')
+        drive("wait 700")
+        both = drive("windows")["windows"]
+        assert len(both) == 2 and all(w["visible"] for w in both)
+        drive(f"target {main}")
+        for cycle in range(2):
+            if cycle:
+                drive("click id:dot-privacy")
+                drive("wait 350")
+            drive('click label:"Bubble only"')
+            drive("wait 900")
+            windows = drive("windows")["windows"]
+            assert len(windows) == 2
+            assert not next(w for w in windows if w["id"] == main)["visible"]
+            dot = next(w for w in windows if w["id"] != main)
+            if cycle == 0:
+                assert dot["id"] in {w["id"] for w in both}
+            assert dot["visible"]
+            drive(f"target {dot['id']}")
+            drive('click label:"Toggle activity"')
+            drive("wait 500")
+            if cycle == 0:
+                for label in ["Open", "Stop", "Message", "Review request"]:
+                    assert drive(f'find label:"{label}"')["count"] == 0
+            else:
+                # Arm, then restore without confirming. The worker must finish normally.
+                assert drive('find label:"Message"')["count"] == 1
+                drive('click label:"Stop"')
+                assert drive('find label:"Confirm stop"')["count"] == 1
+            drive("click id:restore-main")
+            drive(f"target {main}")
+            drive("wait 700")
+            restored = drive("windows")["windows"]
+            assert (
+                len(restored) == 1
+                and restored[0]["id"] == main
+                and restored[0]["visible"]
+            )
+            drive(f"target {main}")
+        drive("key escape")
+        drive("wait 600")
+        assert drive("find role:multilinetextinput")["elements"][0]["value"] == "draft"
+        events = (root / "events").read_text().splitlines()
+        print(events)
+        assert events == [
+            events[0].split()[0] + " started",
+            events[0].split()[0] + " working",
+        ]
+        (root / "release").touch()
+        drive("wait 800")
+        assert (root / "events").read_text().splitlines() == events + [
+            events[0].split()[0] + " finished"
+        ]
+        drive("click role:multilinetextinput")
+
+        drive('click label:"Send"')
+        drive("wait 1200")
+        assert (root / "events").read_text().splitlines() == events + [
+            events[0].split()[0] + " finished",
+            events[0].split()[0] + " draft",
+        ]
+        drive("quit")
+        print("PASS: two restorations, same window, one worker, draft delivered once")
+    finally:
+        if (root / "events").exists():
+            print((root / "events").read_text(), flush=True)
+        (root / "release").touch()
+        if process.poll() is None:
+            process.stdin.close()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=10)
+        subprocess.run([server, "stop"], check=False, env=env, timeout=15)
+
+
+if __name__ == "__main__":
+    if "--fixture" in sys.argv:
+        fixture()
+    else:
+        with tempfile.TemporaryDirectory(
+            prefix="dot-", dir=os.environ.get("DOT_TEST_ROOT")
+        ) as directory:
+            smoke(Path(directory))

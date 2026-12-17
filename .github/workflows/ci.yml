@@ -66,6 +66,9 @@ jobs:
             libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          if [ "$GITHUB_REF" = refs/heads/integration/gentle-dot-native ]; then
+            $APT install -y --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers
+          fi
           sudo chown -R "$USER" ~/apt-archives
       - name: Save apt packages
         if: runner.os == 'Linux' && steps.apt-cache.outputs.cache-hit != 'true'
@@ -80,7 +83,16 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Build desktop and server for Gentle Dot
         if: github.ref == 'refs/heads/integration/gentle-dot-native'
-        run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server
+        run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server --features gentle-shell-gpui/driver
+      - name: Exercise Gentle Dot in an isolated X11 desktop
+        if: github.ref == 'refs/heads/integration/gentle-dot-native' && runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24" sh -c 'openbox & sleep 1; python3 scripts/gentle-dot-smoke.py --command'
+      - name: Exercise Gentle Dot in an isolated desktop profile
+        if: github.ref == 'refs/heads/integration/gentle-dot-native' && runner.os != 'Linux'
+        timeout-minutes: 4
+        run: python scripts/gentle-dot-smoke.py --command
 
   # Each Cargo.lock change on main saves a new ~1 GB Rust cache per OS while the
   # previous ones stay, which pushed the repository past the 10 GB cache quota;
