@@ -34,7 +34,9 @@ pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
 #[cfg(test)]
 impl Global for InertTestBackend {}
 
+mod dot;
 mod reads;
+pub(crate) use dot::DotTarget;
 mod rpc;
 mod sleep;
 mod state;

@@ -105,11 +105,7 @@ fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> 
         .as_ref()
         .and_then(WeakEntity::upgrade)
         .and_then(|w| destination.attached(w.read(cx), cx));
-    let key = match &session {
-        Some(s) if s.read(cx).needs_you() => "dot.reply",
-        Some(_) => "dot.message",
-        None => "dot.open",
-    };
+    let key = "dot.open";
     let open = destination.clone();
     let mut actions = h_flex().flex_wrap().gap_1().child(
         ActionButton::new(("dot-open", index))
@@ -117,8 +113,9 @@ fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> 
             .label(text(cx, key))
             .on_click(move |_, _, cx| open.clone().open(cx)),
     );
+    let quick = destination.clone();
     if working
-        && let Some(session) = session
+        && let Some(session) = &session
         && let Some((since, epoch)) = session.read(cx).dot_turn()
     {
         let token = (session.entity_id(), since, epoch);
@@ -162,7 +159,10 @@ fn controls(destination: Destination, index: usize, working: bool, cx: &App) -> 
                 }),
         );
     }
-    actions
+    match session {
+        Some(session) => quick_controls(actions, quick, &session, index, cx),
+        None => actions,
+    }
 }
 
 pub(super) fn panel(cx: &App) -> impl IntoElement {
@@ -270,6 +270,147 @@ pub(super) fn panel(cx: &App) -> impl IntoElement {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+}
+
+use crate::features::session::DotTarget;
+use gpui_kit::component::input::{Input, InputState};
+use std::rc::Rc;
+
+pub(super) struct Quick {
+    id: EntityId,
+    target: DotTarget,
+    input: Option<Entity<InputState>>,
+}
+
+fn resolve(destination: &Destination, cx: &App) -> Option<Entity<SessionView>> {
+    let workspace = cx.global::<Surfaces>().workspace.as_ref()?.upgrade()?;
+    let workspace = workspace.read(cx);
+    if !destination.current(workspace, cx) {
+        return None;
+    }
+    destination.attached(workspace, cx)
+}
+
+impl Quick {
+    fn valid(&self, session: &Entity<SessionView>, cx: &App) -> bool {
+        self.id == session.entity_id() && session.read(cx).dot_matches(&self.target)
+    }
+    fn apply(self: &Rc<Self>, destination: &Destination, answer: Option<bool>, cx: &mut App) {
+        let Some(session) = resolve(destination, cx) else {
+            return;
+        };
+        let state = cx.global::<Surfaces>();
+        if !state.quick.as_ref().is_some_and(|q| Rc::ptr_eq(q, self)) || !self.valid(&session, cx) {
+            return;
+        }
+        if let Some(input) = &self.input {
+            let value = input.read(cx).value().to_string();
+            if !session.update(cx, |s, cx| s.dot_send(&self.target, &value, cx)) {
+                return;
+            }
+        } else if let Some(answer) = answer {
+            let _ = state.main.update(cx, |_, window, cx| {
+                session.update(cx, |s, cx| s.dot_answer(&self.target, answer, window, cx));
+            });
+        }
+        cx.global_mut::<Surfaces>().quick = None;
+        cx.refresh_windows();
+    }
+}
+
+fn quick_controls(
+    actions: Div,
+    destination: Destination,
+    session: &Entity<SessionView>,
+    index: usize,
+    cx: &App,
+) -> Div {
+    let Some(target) = session.read(cx).dot_target() else {
+        return actions;
+    };
+    let id = session.entity_id();
+    let Some(active) = cx
+        .global::<Surfaces>()
+        .quick
+        .as_ref()
+        .filter(|q| q.valid(session, cx))
+    else {
+        let key = if target.question.is_some() {
+            "dot.reply"
+        } else {
+            "dot.message"
+        };
+        let target = Rc::new(target);
+        return actions.child(
+            ActionButton::new(("dot-quick", index))
+                .small()
+                .label(text(cx, key))
+                .on_click(move |_, window, cx| {
+                    let Some(session) = resolve(&destination, cx) else {
+                        return;
+                    };
+                    if session.entity_id() != id || !session.read(cx).dot_matches(&target) {
+                        return;
+                    }
+                    let Some(target) = session.read(cx).dot_target() else {
+                        return;
+                    };
+                    let input = target
+                        .question
+                        .is_none()
+                        .then(|| cx.new(|cx| InputState::new(window, cx)));
+                    if let Some(input) = &input {
+                        window.focus(&input.read(cx).focus_handle(cx), cx);
+                    }
+                    let state = cx.global_mut::<Surfaces>();
+                    state.armed = None;
+                    state.quick = Some(Rc::new(Quick { id, target, input }));
+                    cx.refresh_windows();
+                }),
+        );
+    };
+    let mut card = v_flex().gap_2().child(actions);
+    if let Some(input) = &active.input {
+        card = card.child(Input::new(input)).child(text(cx, "dot.plain"));
+    }
+    let mut buttons = h_flex().gap_1();
+    let options: &[(&'static str, Option<bool>)] =
+        if let Some((_, title, body)) = &active.target.question {
+            card = card
+                .child(div().whitespace_normal().child(title.clone()))
+                .child(div().whitespace_normal().child(body.clone()));
+            &[
+                ("session.dialogs.hint_no", Some(false)),
+                ("session.dialogs.hint_yes", Some(true)),
+            ]
+        } else {
+            &[("dot.send", None)]
+        };
+    for &(key, answer) in options {
+        let active = active.clone();
+        let destination = destination.clone();
+        buttons = buttons.child(
+            ActionButton::new(key)
+                .small()
+                .label(text(cx, key))
+                .on_click(move |_, _, cx| {
+                    let active = active.clone();
+                    let destination = destination.clone();
+                    cx.defer(move |cx| active.apply(&destination, answer, cx));
+                }),
+        );
+    }
+    card.child(
+        buttons.child(
+            ActionButton::new("dot-dismiss")
+                .small()
+                .label(text(cx, "session.dialogs.hint_cancel"))
+                .on_click(|_, _, cx| {
+                    cx.global_mut::<Surfaces>().quick = None;
+                    cx.refresh_windows();
+                }),
+        ),
+    )
 }
 
 #[cfg(test)]

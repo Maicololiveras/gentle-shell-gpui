@@ -18,6 +18,7 @@ struct Surfaces {
     avatar: std::sync::Arc<Image>,
     avatar_error: bool,
     private: bool,
+    quick: Option<std::rc::Rc<inventory::Quick>>,
     armed: Option<(EntityId, std::time::Instant, u64)>,
     main: AnyWindowHandle,
     dot: Option<AnyWindowHandle>,
@@ -33,6 +34,7 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
         main,
         workspace,
         private: true,
+        quick: None,
         armed: None,
         avatar: avatar::load(),
         avatar_error: false,
@@ -64,6 +66,7 @@ fn remove(dot: AnyWindowHandle, cx: &mut App) {
 fn request(mode: Mode, cx: &mut App) {
     let state = cx.global_mut::<Surfaces>();
     state.armed = None;
+    state.quick = None;
     state.wanted = mode;
     state.failed = false;
     // Window events can arrive from either surface while it is borrowed.
@@ -192,6 +195,7 @@ pub fn settings(cx: &App) -> Div {
                 .on_click(|_, _, cx| {
                     let state = cx.global_mut::<Surfaces>();
                     state.armed = None;
+                    state.quick = None;
                     state.private = !state.private;
                     cx.refresh_windows();
                 }),
@@ -236,6 +240,7 @@ impl Render for Dot {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.expanded = !this.expanded;
                         cx.global_mut::<Surfaces>().armed = None;
+                        cx.global_mut::<Surfaces>().quick = None;
                         window.resize(if this.expanded {
                             size(px(360.), px(440.))
                         } else {

@@ -36,6 +36,12 @@ def fixture():
     for line in sys.stdin:
         request = json.loads(line)
         command = request["type"]
+        if command == "extension_ui_response":
+            assert request["id"] == "question" and request["confirmed"] is False
+            trace("declined")
+            emit(type="agent_end", messages=[])
+            emit(type="agent_settled")
+            continue
         data = {
             "get_state": {
                 "sessionId": "dot-fixture",
@@ -55,6 +61,16 @@ def fixture():
         )
         if command in {"abort", "clear_queue", "abort_bash"}:
             trace("unexpected-stop")
+        if command == "prompt" and request.get("message") == "hello":
+            trace("hello")
+            emit(type="agent_start")
+            emit(
+                type="extension_ui_request",
+                id="question",
+                method="confirm",
+                title="Fixture",
+                message="Continue fixture?",
+            )
         if command == "prompt" and request.get("message") == "draft":
             trace("draft")
         if command == "prompt" and request.get("message") == "dot-test":
@@ -215,7 +231,7 @@ def smoke(root):
                     assert drive(f'find label:"{label}"')["count"] == 0
             else:
                 # Arm, then restore without confirming. The worker must finish normally.
-                assert drive('find label:"Message"')["count"] == 1
+                assert drive('find label:"Message"')["count"] == 0
                 drive('click label:"Stop"')
                 assert drive('find label:"Confirm stop"')["count"] == 1
             drive("click id:restore-main")
@@ -242,16 +258,46 @@ def smoke(root):
         assert (root / "events").read_text().splitlines() == events + [
             events[0].split()[0] + " finished"
         ]
+        drive("key cmd-," if sys.platform == "darwin" else "key ctrl-,")
+        drive("wait 500")
+        drive('click label:"Gentle Dot"')
+        drive('click label:"Bubble only"')
+        drive("wait 900")
+        dot = next(w for w in drive("windows")["windows"] if w["id"] != main)
+        drive(f"target {dot['id']}")
+        drive('click label:"Toggle activity"')
+        drive("wait 500")
+        drive('click label:"Message"')
+        drive("wait 500")
+        drive("type hello")
+        drive("wait 400")
+        drive('click label:"Send message"')
+        drive("wait 1000")
+        drive('click label:"Review request"')
+        drive("wait 400")
+        drive('click label:"no"')
+        drive("wait 800")
+        assert drive('find label:"Review request"')["count"] == 0
+        drive("click id:restore-main")
+        drive(f"target {main}")
+        drive("wait 600")
+        drive("key escape")
+        drive("wait 600")
+        assert drive("find role:multilinetextinput")["elements"][0]["value"] == "draft"
         drive("click role:multilinetextinput")
 
         drive('click label:"Send"')
         drive("wait 1200")
         assert (root / "events").read_text().splitlines() == events + [
             events[0].split()[0] + " finished",
+            events[0].split()[0] + " hello",
+            events[0].split()[0] + " declined",
             events[0].split()[0] + " draft",
         ]
         drive("quit")
-        print("PASS: two restorations, same window, one worker, draft delivered once")
+        print(
+            "PASS: three restorations, quick message and decline, same window, one worker, draft delivered once"
+        )
     finally:
         if (root / "events").exists():
             print((root / "events").read_text(), flush=True)

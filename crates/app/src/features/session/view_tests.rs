@@ -8918,3 +8918,30 @@ fn gentle_dot_stop_rejects_a_stale_confirmation_and_duplicate(cx: &mut TestAppCo
     );
     assert_eq!(composer_text(&view, cx), "draft");
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "draft");
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let target = view.dot_target().unwrap();
+        for invalid in [" ", " !echo", "/settings", "two\nlines", &"a".repeat(2049)] {
+            assert!(!view.dot_send(&target, invalid, cx));
+        }
+        view.transcript.running = true;
+        assert!(!view.dot_send(&target, "busy", cx));
+        view.transcript.running = false;
+        view.conversation += 1;
+        assert!(!view.dot_send(&target, "stale", cx));
+        let target = view.dot_target().unwrap();
+        assert!(view.dot_send(&target, "hello", cx));
+        assert!(!view.dot_send(&target, "duplicate", cx));
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert_eq!(composer_text(&view, cx), "draft");
+}
