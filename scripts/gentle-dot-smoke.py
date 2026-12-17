@@ -32,6 +32,9 @@ def fixture():
     def emit(**values):
         print(json.dumps(values), flush=True)
 
+    screen = (root / "program").exists()
+    waiting = None
+    attempt = 0
     trace("started")
     for line in sys.stdin:
         request = json.loads(line)
@@ -47,6 +50,21 @@ def fixture():
         } or command.startswith("voice_"):
             trace("unexpected-" + command)
         if command == "extension_ui_response":
+            if screen:
+                if not waiting or request.get("id") != waiting:
+                    raise RuntimeError("Stale fixture request")
+                waiting = None
+                if request.get("confirmed") is not True:
+                    trace("denied")
+                    emit(type="agent_end", messages=[])
+                    emit(type="agent_settled")
+                    continue
+                trace("approved")
+                import gentle_dot_screen
+
+                gentle_dot_screen.exercise(root, emit)
+                trace("verified")
+                continue
             assert request["id"] == "question" and request["confirmed"] is False
             trace("declined")
             emit(type="agent_end", messages=[])
@@ -84,7 +102,30 @@ def fixture():
             data=data,
         )
         if command in {"abort", "clear_queue", "abort_bash"}:
-            trace("unexpected-stop")
+            if screen:
+                trace(command)
+                if command == "abort":
+                    emit(type="agent_end", messages=[])
+                    emit(type="agent_settled")
+            else:
+                trace("unexpected-stop")
+        if (
+            screen
+            and command == "prompt"
+            and request.get("message") == "Check the test tile"
+        ):
+            trace("requested")
+            attempt += 1
+            waiting = f"tile-{attempt}"
+            emit(type="agent_start")
+            emit(
+                type="extension_ui_request",
+                id=waiting,
+                method="confirm",
+                title="Fixture only",
+                message="Check a local test page and click two temporary tiles in Xvfb?",
+            )
+            continue
         if command == "prompt" and request.get("message") == "hello":
             trace("hello")
             (root / "asked").write_text(str(time.monotonic_ns()))
@@ -118,6 +159,13 @@ def smoke(root):
     assert app.is_file() and server.is_file()
     peer = root / "fixture.py"
     shutil.copyfile(__file__, peer)
+    if "--screen-fixture" in sys.argv:
+        if "--command" not in sys.argv or not __debug__:
+            raise RuntimeError("Use the command fixture with assertions enabled")
+        import gentle_dot_screen
+
+        gentle_dot_screen.prepare(root, app)
+        shutil.copyfile(gentle_dot_screen.__file__, root / "gentle_dot_screen.py")
     folder = root / "workspace"
     folder.mkdir()
     if "--command" in sys.argv:
@@ -397,6 +445,9 @@ def smoke(root):
         assert drive("find id:dot-voice")["count"] == 0
         drive('click label:"Message"')
         drive("wait 500")
+        if "--screen-fixture" in sys.argv:
+            gentle_dot_screen.check_panel(drive, root, main, events)
+            return
         drive("type hello")
         drive("wait 400")
         send_start = time.monotonic_ns()
