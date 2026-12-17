@@ -8858,3 +8858,29 @@ fn model_picker_keys_need_the_tab_focused(cx: &mut TestAppContext) {
         "its own Esc closes it"
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_stop_rejects_a_stale_confirmation_and_duplicate(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let (since, epoch) = view.dot_turn().unwrap();
+        view.stop_dot_turn((since, epoch + 1), cx);
+        assert!(view.live.stopping.is_none());
+        view.stop_dot_turn((since, epoch), cx);
+        view.stop_dot_turn((since, epoch), cx);
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "abort"));
+    backend.settle(&view, cx, |_| true);
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| command["type"] == "abort")
+            .count(),
+        1
+    );
+    assert_eq!(composer_text(&view, cx), "draft");
+}

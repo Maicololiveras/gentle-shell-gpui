@@ -1466,6 +1466,29 @@ impl SessionView {
         self.stop_then(false, cx);
     }
 
+    /// A confirmation expires on a new turn, reconnect, or an earlier stop.
+    pub(crate) fn dot_turn(&self) -> Option<(Instant, u64)> {
+        let since = self.turn_since()?;
+        if !self.is_running()
+            || self.is_running_shell()
+            || self.live.stopping.is_some()
+            || self.needs_you()
+        {
+            return None;
+        }
+        let epoch = match self.link()? {
+            Link::Local(_) => 0,
+            Link::Remote(session) => session.ready_attachment()?,
+        };
+        Some((since, epoch))
+    }
+
+    pub(crate) fn stop_dot_turn(&mut self, expected: (Instant, u64), cx: &mut Context<Self>) {
+        if self.dot_turn() == Some(expected) {
+            self.stop(cx);
+        }
+    }
+
     /// [`Self::stop`], but the queued messages go as a new prompt once the
     /// turn has stopped: Esc twice, to interrupt the agent with them.
     pub(super) fn stop_and_send_queued(&mut self, cx: &mut Context<Self>) {

@@ -18,6 +18,7 @@ struct Surfaces {
     avatar: std::sync::Arc<Image>,
     avatar_error: bool,
     private: bool,
+    armed: Option<(EntityId, std::time::Instant, u64)>,
     main: AnyWindowHandle,
     dot: Option<AnyWindowHandle>,
     opening: bool,
@@ -32,6 +33,7 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
         main,
         workspace,
         private: true,
+        armed: None,
         avatar: avatar::load(),
         avatar_error: false,
         dot: None,
@@ -61,6 +63,7 @@ fn remove(dot: AnyWindowHandle, cx: &mut App) {
 
 fn request(mode: Mode, cx: &mut App) {
     let state = cx.global_mut::<Surfaces>();
+    state.armed = None;
     state.wanted = mode;
     state.failed = false;
     // Window events can arrive from either surface while it is borrowed.
@@ -100,7 +103,8 @@ fn reconcile(cx: &mut App) {
             app_id: Some("dev.gentle-shell.gpui".into()),
             ..Default::default()
         };
-        let opening = gpui_kit::open_window(options, cx, |_, cx| {
+        let opening = gpui_kit::open_window(options, cx, |window, cx| {
+            window.set_window_title(&text(cx, "dot.title"));
             cx.new(|cx| {
                 cx.observe_global::<crate::features::remote::Remote>(|this: &mut Dot, cx| {
                     if this.expanded {
@@ -108,6 +112,19 @@ fn reconcile(cx: &mut App) {
                     }
                 })
                 .detach();
+                if let Some(workspace) = cx
+                    .global::<Surfaces>()
+                    .workspace
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade)
+                {
+                    cx.observe(&workspace, |this: &mut Dot, _, cx| {
+                        if this.expanded {
+                            cx.notify()
+                        }
+                    })
+                    .detach();
+                }
                 Dot { expanded: false }
             })
         });
@@ -174,12 +191,16 @@ pub fn settings(cx: &App) -> Div {
                 ))
                 .on_click(|_, _, cx| {
                     let state = cx.global_mut::<Surfaces>();
+                    state.armed = None;
                     state.private = !state.private;
                     cx.refresh_windows();
                 }),
         )
         .child(text(cx, "dot.privacyHelp"))
         .child(avatar::controls(cx));
+    if state.private {
+        page = page.child(text(cx, "dot.hidden"));
+    }
     if state.failed {
         page = page.child(text(cx, "dot.error"));
     }
@@ -214,6 +235,7 @@ impl Render for Dot {
                     .tooltip(text(cx, "dot.toggle"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.expanded = !this.expanded;
+                        cx.global_mut::<Surfaces>().armed = None;
                         window.resize(if this.expanded {
                             size(px(360.), px(440.))
                         } else {
@@ -234,6 +256,11 @@ impl Render for Dot {
             .text_color(ui::fg())
             .justify_center()
             .gap_2()
+            .on_key_down(|event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    request(Mode::Main, cx);
+                }
+            })
             .child(bar);
         if self.expanded {
             if cx.has_global::<Surfaces>() {

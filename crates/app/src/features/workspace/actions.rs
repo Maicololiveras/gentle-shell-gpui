@@ -92,6 +92,43 @@ impl Workspace {
         self.open_relay_session(action.0.clone(), false, window, cx);
     }
 
+    /// A companion click must resolve the current pane, never a saved tab index.
+    pub(crate) fn dot_session(
+        &self,
+        at: &crate::features::remote::SessionRef,
+        cx: &App,
+    ) -> Option<Entity<SessionView>> {
+        let id = self.remote_session_pane(&at.machine, &at.session, cx)?;
+        self.panes.get(&id)?.session.clone()
+    }
+
+    pub(crate) fn direct_sessions(&self, cx: &App) -> Vec<Entity<SessionView>> {
+        let mut rows: Vec<_> = self
+            .panes
+            .values()
+            .filter_map(|pane| pane.session.clone())
+            .filter(|s| s.read(cx).process().is_some())
+            .collect();
+        rows.sort_by_key(|s| s.entity_id());
+        rows
+    }
+
+    pub(crate) fn reveal_direct(
+        &mut self,
+        session: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.panes.iter().find_map(|(&id, pane)| {
+            let view = pane.session.as_ref()?;
+            (view.entity_id() == session && view.read(cx).process().is_some()).then_some(id)
+        });
+        if let Some(id) = id {
+            self.close_overlay(window, cx);
+            self.reveal_pane(id, window, cx);
+        }
+    }
+
     pub(crate) fn open_relay_session(
         &mut self,
         at: crate::features::remote::SessionRef,

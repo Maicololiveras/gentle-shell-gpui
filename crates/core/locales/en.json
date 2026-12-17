@@ -1,4 +1,11 @@
 {
+  "dot.direct": "App-managed agents",
+  "dot.stop": "Stop",
+  "dot.confirm": "Confirm stop",
+  "dot.reply": "Review request",
+  "dot.message": "Message",
+  "dot.guidance": "Message and review open the session’s own composer or request. Stop is available for attached, active turns.",
+  "dot.hidden": "Presentation mode uses the rose and generic names.",
   "dot.limits": "Local PNG or JPEG · up to 2 MiB and 2048 × 2048",
   "dot.import": "Import avatar",
   "dot.reset": "Restore rose",

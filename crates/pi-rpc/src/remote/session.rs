@@ -96,6 +96,13 @@ impl RemoteSession {
         self.state.lock().unwrap().following
     }
 
+    /// Identifies a live attachment after its snapshot. UI confirmations
+    /// scoped to this value expire as soon as the connection changes.
+    pub fn ready_attachment(&self) -> Option<u64> {
+        let link = self.state.lock().unwrap();
+        (link.following && link.connection.is_some() && link.snapshot).then_some(link.attachment)
+    }
+
     /// A queued snapshot can outlive its attachment, even when the new
     /// attachment has already delivered a snapshot of its own.
     pub fn current_snapshot(&self, event: &Value) -> bool {
