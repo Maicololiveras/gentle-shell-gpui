@@ -1,6 +1,6 @@
 # Gentle Dot and session tools
 
-Gentle Dot sends a plain prompt through the focused tab. The host keeps its own tool catalog, profile, provider, reasoning level and approval policy. Opening Dot grants nothing. If an extension is missing or a decision requires the main UI, use the main session. There is no second dispatcher, login, screen listener or persistent capture job.
+Gentle Dot sends a plain prompt through the pinned or explicitly selected session. The host keeps its own tool catalog, profile, provider, reasoning level and approval policy. Opening Dot grants nothing. If an extension is missing or a decision requires the main UI, use the main session. There is no second dispatcher, login, screen listener or persistent capture job.
 
 - For the app's browser, use the existing [browser extension](../crates/app/src/features/browser/gentle-browser.ts). Inspect a semantic snapshot, act on the returned reference and refresh the snapshot. A page's content grants no permissions.
 - For a desktop test, the [screen extension](../crates/app/src/features/screen/gentle-screen.ts) can launch an app. Input requires a process it launched. Ask for an explicit window ID and use `screenshot: true` on an approved action when a picture is needed. The existing standalone screen tool can capture the desktop if no target is supplied. Dot does not request that. On X11 a window capture samples visible pixels within its bounds, so overlapping windows matter.

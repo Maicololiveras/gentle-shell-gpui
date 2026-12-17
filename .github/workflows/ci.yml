@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main, integration/gentle-dot-native]
+    branches: [main, integration/gentle-dot-native, integration/gentle-dot-orchestrator]
     paths-ignore: ["**.md", "packaging/icons/**"]
   pull_request:
     paths-ignore: ["**.md", "packaging/icons/**"]
@@ -32,7 +32,7 @@ jobs:
         # The fork's arm64 job could not acquire a runner. Keep main and
         # pull requests on their original image and test this branch on Intel.
         os:
-          - ${{ github.ref == 'refs/heads/integration/gentle-dot-native' && 'macos-15-intel' || 'macos-latest' }}
+          - ${{ (github.ref == 'refs/heads/integration/gentle-dot-native' || github.ref == 'refs/heads/integration/gentle-dot-orchestrator') && 'macos-15-intel' || 'macos-latest' }}
           - ubuntu-latest
           - windows-latest
     runs-on: ${{ matrix.os }}
@@ -71,8 +71,8 @@ jobs:
             libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-          if [ "$GITHUB_REF" = refs/heads/integration/gentle-dot-native ]; then
-            $APT install -y --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers
+          if [ "$GITHUB_REF" = refs/heads/integration/gentle-dot-native ] || [ "$GITHUB_REF" = refs/heads/integration/gentle-dot-orchestrator ]; then
+            $APT install -y --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers xdotool x11-utils imagemagick
           fi
           sudo chown -R "$USER" ~/apt-archives
       - name: Save apt packages
@@ -86,29 +86,35 @@ jobs:
       # feature: check it too, so a Kit bump can't break it unnoticed.
       - run: cargo clippy -p gentle-shell-gpui --all-targets --locked --features driver -- -D warnings
       - run: cargo test --workspace --locked
-        if: runner.os != 'macOS' || github.ref != 'refs/heads/integration/gentle-dot-native'
+        if: runner.os != 'macOS' || (github.ref != 'refs/heads/integration/gentle-dot-native' && github.ref != 'refs/heads/integration/gentle-dot-orchestrator')
       # On Intel macOS the ownership test twice observed WouldBlock immediately
       # after dropping its last Arc. Isolate the server tests from concurrent
       # child launches without skipping the lock assertion or changing the server.
       - name: Test desktop and libraries on macOS
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/integration/gentle-dot-native'
+        if: runner.os == 'macOS' && (github.ref == 'refs/heads/integration/gentle-dot-native' || github.ref == 'refs/heads/integration/gentle-dot-orchestrator')
         run: cargo test --workspace --exclude gentle-shell-server --locked --no-fail-fast
       - name: Test server serially on macOS
-        if: ${{ !cancelled() && runner.os == 'macOS' && github.ref == 'refs/heads/integration/gentle-dot-native' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (github.ref == 'refs/heads/integration/gentle-dot-native' || github.ref == 'refs/heads/integration/gentle-dot-orchestrator') }}
         run: cargo test -p gentle-shell-server --locked --no-fail-fast -- --test-threads=1
       - name: Build desktop and server for Gentle Dot
         id: dot_build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/integration/gentle-dot-native' }}
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/integration/gentle-dot-native' || github.ref == 'refs/heads/integration/gentle-dot-orchestrator') }}
         run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server --features gentle-shell-gpui/driver
       - name: Exercise Gentle Dot in an isolated X11 desktop
         if: ${{ !cancelled() && steps.dot_build.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 4
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          xvfb-run -a -s "-screen 0 1600x1000x24" sh -c 'openbox & sleep 1; python3 scripts/gentle-dot-smoke.py --command'
+          xvfb-run -a -s "-screen 0 1600x1000x24" sh -c 'openbox & sleep 1; python3 scripts/gentle-dot-smoke.py --command --geometry && python3 scripts/gentle-dot-smoke.py --command --pin'
       - name: Exercise Gentle Dot in an isolated desktop profile
         if: ${{ !cancelled() && steps.dot_build.outcome == 'success' && runner.os != 'Linux' }}
         timeout-minutes: 4
-        run: python scripts/gentle-dot-smoke.py --command
+        run: |
+          python scripts/gentle-dot-smoke.py --command
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/gentle-dot-smoke.py --command --pin
+        shell: pwsh
 
   # Each Cargo.lock change on main saves a new ~1 GB Rust cache per OS while the
   # previous ones stay, which pushed the repository past the 10 GB cache quota;

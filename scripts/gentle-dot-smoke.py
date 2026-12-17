@@ -126,6 +126,11 @@ def fixture():
                 message="Check a local test page and click two temporary tiles in Xvfb?",
             )
             continue
+        if command == "prompt" and request.get("message") == "assist":
+            trace("assist")
+            emit(type="agent_start")
+            emit(type="agent_end", messages=[])
+            emit(type="agent_settled")
         if command == "prompt" and request.get("message") == "hello":
             trace("hello")
             (root / "asked").write_text(str(time.monotonic_ns()))
@@ -219,6 +224,16 @@ def smoke(root):
         GPUI_KIT_DRIVER="stdin",
         GPUI_KIT_DRIVER_FOREGROUND="1",
     )
+    if "--theme" in sys.argv:
+        import base64
+
+        # Seed an already approved thumbnail in this disposable profile.
+        sample = Path(__file__).resolve().parents[1] / "docs/examples/rose.themedot"
+        subprocess.run([app, "--themedot", "validate", sample], env=env, check=True)
+        avatar = base64.b64decode(
+            json.loads(sample.read_text())["avatar"], validate=True
+        )
+        (root / "data/gentle-dot-v1.png").write_bytes(avatar)
     started = time.monotonic_ns()
     process = subprocess.Popen(
         [app, folder, "-p", "dot-test"],
@@ -294,6 +309,33 @@ def smoke(root):
                 len(list((proc / "task").iterdir())),
             )
             assert len(drive("windows")["windows"]) == 1
+            if "--active" in sys.argv:
+                drive("key ctrl-,")
+                drive("wait 500")
+                drive('click label:"Gentle Dot"')
+                drive('click label:"Both windows"')
+                drive("wait 850")
+                dot = next(w for w in drive("windows")["windows"] if w["id"] != main)
+                drive(f"target {dot['id']}")
+                for phase in ["ORB", "PANEL"]:
+                    if phase == "PANEL":
+                        drive("click 33 33")
+                        drive("wait 800")
+                    t0 = time.monotonic()
+                    before = cpu()
+                    time.sleep(5)
+                    print(
+                        phase,
+                        round((cpu() - before) * 100 / (time.monotonic() - t0), 2),
+                        round(
+                            int((proc / "statm").read_text().split()[1])
+                            * os.sysconf("SC_PAGE_SIZE")
+                            / 1048576,
+                            1,
+                        ),
+                        len(list((proc / "fd").iterdir())),
+                        len(list((proc / "task").iterdir())),
+                    )
             drive("quit")
             return
         drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
@@ -313,14 +355,245 @@ def smoke(root):
                 break
         else:
             raise AssertionError("Could not seed the composer draft")
+        if "--pin" in sys.argv:
+            drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
+            drive("wait 500")
+            drive('click label:"Gentle Dot"')
+            drive("click id:dot-privacy")
+            drive("wait 400")
+            drive("key escape")
+            drive("wait 500")
+            assert drive("find role:tab")["count"] == 1
+            drive("click role:tab right")
+            drive("wait 400")
+            drive('click label:"Convert this session to Gentle Dot"')
+            drive("wait 800")
+            windows = drive("windows")["windows"]
+            assert len(windows) == 2 and all(w["visible"] for w in windows)
+            dot = next(w for w in windows if w["id"] != main)
+            assert dot["width"] == dot["height"] == 66
+            drive(f"target {main}")
+            drive("key cmd-t" if sys.platform == "darwin" else "key ctrl-t")
+            drive("wait 3500")
+            assert drive("find role:tab")["count"] == 2
+
+            def records():
+                return (root / "events").read_text().splitlines()
+
+            for _ in range(30):
+                if len(records()) >= 3:
+                    break
+                drive("wait 200")
+            a, working, b = records()
+            a, b = a.split()[0], b.split()[0]
+            assert a != b and working == a + " working"
+            drive(f"target {dot['id']}")
+            drive("click 33 33")
+            drive("wait 800")
+            drive("windows")
+            assert all(w["visible"] for w in drive("windows")["windows"])
+            assert drive('find label:"Stop"')["count"] == 1
+            assert drive('find label:"Message"')["count"] == 0
+            drive("click id:restore-main")
+            drive(f"target {main}")
+            drive("wait 600")
+            drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
+            drive("wait 500")
+            drive('click label:"Gentle Dot"')
+            drive('click label:"Bubble only"')
+            drive("wait 900")
+            windows = drive("windows")["windows"]
+            assert not next(w for w in windows if w["id"] == main)["visible"]
+            dot = next(w for w in windows if w["id"] != main)
+            drive(f"target {dot['id']}")
+            drive("click 33 33")
+            drive("wait 700")
+            assert records() == [a + " started", a + " working", b + " started"]
+            drive('click label:"Message"')
+            drive("wait 400")
+            drive("type assist")
+            drive("wait 500")
+            drive('click label:"Toggle activity"')
+            drive("wait 500")
+            drive("click 33 33")
+            drive("wait 600")
+            drive('click label:"Send message"')
+            drive("wait 900")
+            assert records()[-1] == b + " assist"
+            labels = drive("find role:button")["elements"]
+            targets = [
+                el for el in labels if (el.get("label") or "").startswith("Local")
+            ]
+            print("INVENTORY", [(el["label"], el["bounds"]) for el in targets])
+            assert len(targets) == 2
+            row = targets[0]["bounds"]
+            drive(f"click {row['x'] + 10} {row['y'] + 10}")
+            drive("wait 450")
+            assert drive('find label:"Stop"')["count"] == 1
+            (root / "release").touch()
+            drive("wait 900")
+            drive('click label:"Message"')
+            drive("wait 350")
+            drive("type hello")
+            drive("wait 300")
+            drive('click label:"Send message"')
+            drive("wait 700")
+            assert drive('find label:"Review request"')["count"] == 1
+            assert records() == [
+                a + " started",
+                a + " working",
+                b + " started",
+                b + " assist",
+                a + " finished",
+                a + " hello",
+            ]
+            drive("click id:restore-main")
+            drive(f"target {main}")
+            drive("wait 500")
+            drive("key escape")
+            drive("wait 500")
+            assert drive("windows")["windows"][0]["visible"]
+            print(
+                "PASS: right-click pinned A over B, global B chatted while A ran, drafts and separate deliveries",
+                records(),
+            )
+            drive("quit")
+            return
         drive("key ctrl-," if sys.platform != "darwin" else "key cmd-,")
         drive("wait 500")
 
         drive('click label:"Gentle Dot"')
         assert len(drive("windows")["windows"]) == 1
+        if "--theme" in sys.argv:
+            drive("click id:dot-privacy")
+            drive("wait 400")
         drive('click label:"Both windows"')
         drive("wait 700")
         both = drive("windows")["windows"]
+        if "--geometry" in sys.argv:
+            # Only the dedicated Xvfb started by this test or the hosted CI job.
+            if "GENTLE_DOT_XVFB_PID" in os.environ:
+                pid = int(os.environ["GENTLE_DOT_XVFB_PID"])
+            elif (
+                os.environ.get("GITHUB_ACTIONS") == "true"
+                and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            ):
+                pid = next(
+                    int(p)
+                    for p in subprocess.check_output(
+                        ["pgrep", "-x", "Xvfb"], text=True
+                    ).split()
+                    if (Path("/proc") / p / "cmdline")
+                    .read_bytes()
+                    .split(b"\0")[1]
+                    .decode()
+                    == os.environ["DISPLAY"]
+                )
+            else:
+                raise RuntimeError("Use a dedicated disposable Xvfb")
+            cmd = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
+            assert Path(cmd[0].decode()).name == "Xvfb" and os.environ["DISPLAY"] in (
+                cmd[1].decode(),
+                "127.0.0.1" + cmd[1].decode(),
+            )
+            tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+            handle = next(
+                line.split()[0]
+                for line in tree.splitlines()
+                if "66x66" in line and "Gentle Dot" in line
+            )
+            info = subprocess.check_output(
+                ["xwininfo", "-id", handle, "-shape"], text=True
+            )
+            assert "Window shape extents:  66x66" in info and "Border width: 0" in info
+            assert "_NET_WM_STATE_ABOVE" in subprocess.check_output(
+                ["xprop", "-id", handle, "_NET_WM_STATE"], text=True
+            )
+
+            def mouse(*args):
+                return subprocess.check_output(["xdotool", *map(str, args)], text=True)
+
+            def geometry():
+                return dict(
+                    v.split("=")
+                    for v in mouse("getwindowgeometry", "--shell", handle).splitlines()
+                )
+
+            def root_pixel():
+                return subprocess.check_output(
+                    [
+                        "import",
+                        "-window",
+                        "root",
+                        "-crop",
+                        "66x66+550+405",
+                        "-depth",
+                        "8",
+                        "rgb:-",
+                    ]
+                )
+
+            mouse("windowmove", handle, 550, 405)
+            drive("wait 700")
+            print("BEFORE", geometry())
+
+            def hit(x, y):
+                mouse("mousemove", x, y)
+                return mouse("getmouselocation", "--shell").split("WINDOW=")[-1].strip()
+
+            corner = hit(551, 406)
+            center = hit(583, 438)
+            assert center != corner
+            print("HIT TEST", corner, center)
+            shot = root_pixel()
+            subprocess.run(
+                [
+                    "import",
+                    "-window",
+                    "root",
+                    str(Path(os.environ["HOME"]) / "desktop.png"),
+                ],
+                check=True,
+            )
+            mouse(
+                "mousemove",
+                583,
+                438,
+                "mousedown",
+                1,
+                "sleep",
+                "0.15",
+                "mousemove",
+                597,
+                450,
+                "sleep",
+                "0.25",
+                "mousemove",
+                728,
+                604,
+                "sleep",
+                "0.2",
+                "mouseup",
+                1,
+            )
+            drive("wait 500")
+            moved = geometry()
+            print("AFTER", moved)
+            assert moved["WIDTH"] == moved["HEIGHT"] == "66" and int(moved["X"]) > 600
+            assert hit(551, 406) == hit(583, 438) == corner
+            beneath = root_pixel()
+            changed = {
+                (i % 66, i // 66)
+                for i in range(66 * 66)
+                if shot[i * 3 : i * 3 + 3] != beneath[i * 3 : i * 3 + 3]
+            }
+            print("SILHOUETTE", len(changed))
+            assert 2750 < len(changed) < 3600 and all(
+                (x - 32.5) ** 2 + (y - 32.5) ** 2 < 35**2 for x, y in changed
+            )
+            print(
+                "PASS: circular silhouette, drag without opening, borderless and above"
+            )
         assert len(both) == 2 and all(w["visible"] for w in both)
         drive(f"target {main}")
         drive('click label:"Compact panel"')
@@ -366,6 +639,7 @@ def smoke(root):
             drive("click 461 673")
             drive("wait 900")
             after = colors()
+            assert (root / "data/gentle-dot-v1.png").read_bytes() == avatar
             print("THEME", before, after)
             assert all(
                 len(a) == len(b) == 3 and min(b) > max(a) + 80
@@ -396,7 +670,7 @@ def smoke(root):
                 assert dot["id"] in {w["id"] for w in both}
             assert dot["visible"]
             drive(f"target {dot['id']}")
-            drive('click label:"Toggle activity"')
+            drive("click 33 33")
             drive("wait 500")
             if cycle == 0:
                 assert drive("find id:dot-files")["count"] == 0
@@ -439,7 +713,7 @@ def smoke(root):
         drive("wait 900")
         dot = next(w for w in drive("windows")["windows"] if w["id"] != main)
         drive(f"target {dot['id']}")
-        drive('click label:"Toggle activity"')
+        drive("click 33 33")
         drive("wait 500")
         assert drive("find id:dot-files")["count"] == 1
         assert drive("find id:dot-voice")["count"] == 0
