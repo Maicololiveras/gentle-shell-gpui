@@ -72,7 +72,13 @@ The local environment rejected resident server AF_UNIX binds with OS error 1. Th
 | computer registration, glow and emergency stop | Host screen and browser tools keep approvals and process boundaries. See [isolated fixture](gentle-dot-tools.md). | No continuous recording, desktop control overlay or emergency input revocation from Dot. Turn and job stop have narrower meanings. |
 | Supervisor restart and recovery | Closing the surface leaves host sessions running. Reopening checks the target. Existing host recovery remains in charge. | No independent respawn, disk persistence of Dot drafts or forced resume after disconnect. |
 
-Run the standard smoke with **--pin** for right-click targeting and two synthetic RPC workers. On a disposable Xvfb server only, export GENTLE_DOT_XVFB_PID with that server’s PID and add **--geometry** for the pointer and pixel checks. The X11 test uses openbox, xdotool, xwininfo, xprop and ImageMagick. **--idle --active** reports five-second samples of the Linux desktop process with Dot off, collapsed and expanded. Measurements below predate this branch.
+Run the standard smoke with **--pin** for right-click targeting and two synthetic RPC workers. On a disposable Xvfb server only, export GENTLE_DOT_XVFB_PID with that server’s PID and add **--geometry** for the pointer and pixel checks. The X11 test uses openbox, xdotool, xwininfo, xprop and ImageMagick. **--idle --active** reports five-second samples of the Linux desktop process with Dot off, collapsed and expanded. Add **--theme** to test one approved avatar across two themes, then restore the default on the second theme. The geometry test also puts a separate Xlib tile in front of the minimized workspace, sends a real corner click (tile turns green) and clicks the centre (chat expands). It requires a C compiler and Xlib headers. Run these tests only on a disposable Xvfb display.
+
+### Orchestrator sample
+
+On one Linux X11 run per build with fresh profiles, c912162 took 1751.8 ms to first window, 28.79% process CPU over five seconds, 349.8 MiB RSS, 24 file descriptors and 61 threads. The 821d40d app took 1843.7 ms with Dot off, 25.20% CPU, 350.9 MiB, 24 descriptors and 61 threads. Later five-second samples on that session showed 1.60% CPU and 396.6 MiB collapsed, then 2.00% and 400.2 MiB expanded, both with 24 descriptors and 63 threads. Startup work and the settings screen confound this comparison. It establishes neither a speedup nor an idle cost bound.
+
+In the isolated fixture, the visible disc changed 3436 of 4356 pixels. Drag moved the 66 × 66 window from (550,405) to (681,559) without opening it. A prompt reached the fixture in 4.3 ms, the review control followed in 40.5 ms and queue drain to ready took 22.0 ms. These are single samples with driver overhead. The remaining measurements below predate this branch.
 
 ## Local measurements
 

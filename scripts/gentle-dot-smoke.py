@@ -387,6 +387,13 @@ def smoke(root):
             a, working, b = records()
             a, b = a.split()[0], b.split()[0]
             assert a != b and working == a + " working"
+            drive("click role:multilinetextinput")
+            drive("wait 300")
+            drive("type mainB")
+            drive("wait 500")
+            assert (
+                drive("find role:multilinetextinput")["elements"][0]["value"] == "mainB"
+            )
             drive(f"target {dot['id']}")
             drive("click 33 33")
             drive("wait 800")
@@ -432,10 +439,32 @@ def smoke(root):
             assert drive('find label:"Stop"')["count"] == 1
             (root / "release").touch()
             drive("wait 900")
+            drive("click id:restore-main")
+            drive(f"target {main}")
+            drive("wait 600")
+            drive("key escape")
+            drive("wait 500")
+            assert (
+                drive("find role:multilinetextinput")["elements"][0]["value"] == "mainB"
+            )
+            drive("click id:sidebar-tab-0-0 right")
+            drive("wait 450")
+            drive('click label:"Convert this session to Gentle Dot"')
+            drive("wait 900")
+            windows = drive("windows")["windows"]
+            assert all(w["visible"] for w in windows)
+            dot = next(w for w in windows if w["id"] != main)
+            drive(f"target {dot['id']}")
+            drive("click 33 33")
+            drive("wait 650")
             drive('click label:"Message"')
             drive("wait 350")
             drive("type hello")
             drive("wait 300")
+            drive('click label:"Toggle activity"')
+            drive("wait 550")
+            drive("click 33 33")
+            drive("wait 650")
             drive('click label:"Send message"')
             drive("wait 700")
             assert drive('find label:"Review request"')["count"] == 1
@@ -453,6 +482,14 @@ def smoke(root):
             drive("key escape")
             drive("wait 500")
             assert drive("windows")["windows"][0]["visible"]
+            assert (
+                drive("find role:multilinetextinput")["elements"][0]["value"] == "mainB"
+            )
+            drive("click id:sidebar-tab-0-0")
+            drive("wait 800")
+            assert (
+                drive("find role:multilinetextinput")["elements"][0]["value"] == "draft"
+            )
             print(
                 "PASS: right-click pinned A over B, global B chatted while A ran, drafts and separate deliveries",
                 records(),
@@ -533,6 +570,20 @@ def smoke(root):
                     ]
                 )
 
+            # Give both pixel samples a stationary, separate app underneath.
+            # A hovered GPUI button or blinking caret would otherwise be part of the diff.
+            underneath = subprocess.Popen(
+                [
+                    "xmessage",
+                    "-title",
+                    "Dot fixture",
+                    "-geometry",
+                    "490x280+400+300",
+                    "Synthetic window",
+                ]
+            )
+            drive("wait 600")
+            assert underneath.poll() is None
             mouse("windowmove", handle, 550, 405)
             drive("wait 700")
             print("BEFORE", geometry())
@@ -545,13 +596,15 @@ def smoke(root):
             center = hit(583, 438)
             assert center != corner
             print("HIT TEST", corner, center)
+            mouse("mousemove", 1100, 900)
+            drive("wait 300")
             shot = root_pixel()
             subprocess.run(
                 [
                     "import",
                     "-window",
                     "root",
-                    str(Path(os.environ["HOME"]) / "desktop.png"),
+                    str(Path(os.environ.get("DOT_TEST_ROOT", root)) / "desktop.png"),
                 ],
                 check=True,
             )
@@ -581,7 +634,12 @@ def smoke(root):
             print("AFTER", moved)
             assert moved["WIDTH"] == moved["HEIGHT"] == "66" and int(moved["X"]) > 600
             assert hit(551, 406) == hit(583, 438) == corner
+            mouse("mousemove", 1100, 900)
+            drive("wait 300")
             beneath = root_pixel()
+            underneath.terminate()
+            underneath.wait(timeout=5)
+            drive("wait 400")
             changed = {
                 (i % 66, i // 66)
                 for i in range(66 * 66)
@@ -605,7 +663,7 @@ def smoke(root):
         if "--theme" in sys.argv:
             # Only in an isolated Xvfb display. Sample a background pixel in each
             # sandbox window, never the root window or a user desktop.
-            def pixel(size, point):
+            def pixel(size, point, area="1x1"):
                 tree = subprocess.check_output(
                     ["xwininfo", "-root", "-tree"], text=True
                 )
@@ -621,7 +679,7 @@ def smoke(root):
                         "-window",
                         matches[0],
                         "-crop",
-                        "1x1" + point,
+                        area + point,
                         "-depth",
                         "8",
                         "rgb:-",
@@ -635,7 +693,12 @@ def smoke(root):
             drive("wait 500")
             drive('click label:"Themes"')
             drive("wait 700")
+
+            def mark():
+                return pixel("360x440", "+126+12", "32x32")
+
             before = colors()
+            first_mark = mark()
             drive("click 461 673")
             drive("wait 900")
             after = colors()
@@ -648,6 +711,34 @@ def smoke(root):
             assert {w["id"] for w in drive("windows")["windows"]} == {
                 w["id"] for w in both
             }
+            second_mark = mark()
+
+            def highlights(mark):
+                return sum(
+                    1
+                    for r, g, b in zip(mark[::3], mark[1::3], mark[2::3])
+                    if r - g > 70 and r - b > 30
+                )
+
+            assert min(highlights(first_mark), highlights(second_mark)) > 50
+            if not drive('find label:"Gentle Dot"')["count"]:
+                drive('click label:"General"')
+                drive("wait 400")
+            drive('click label:"Gentle Dot"')
+            drive("wait 500")
+            baseline = colors()
+            drive("click id:dot-reset")
+            drive("wait 700")
+            assert not (root / "data/gentle-dot-v1.png").exists()
+            restored = mark()
+            print(
+                "AVATAR",
+                highlights(first_mark),
+                highlights(second_mark),
+                highlights(restored),
+            )
+            assert highlights(restored) < 20 and baseline == colors()
+            print("PASS: same avatar on two themes, two avatars on one theme")
             drive("quit")
             return
         drive('click label:"Bubble"')
@@ -670,7 +761,55 @@ def smoke(root):
                 assert dot["id"] in {w["id"] for w in both}
             assert dot["visible"]
             drive(f"target {dot['id']}")
-            drive("click 33 33")
+            if cycle == 0 and "--geometry" in sys.argv:
+                import gentle_dot_screen
+
+                gentle_dot_screen.build_tile(root)
+                tile = subprocess.Popen([root / "tile"])
+                try:
+                    drive("wait 700")
+                    xid = mouse(
+                        "search", "--name", "^Gentle Dot test tile$"
+                    ).splitlines()[0]
+                    mouse("windowmove", xid, 500, 380)
+                    mouse("windowmove", handle, 550, 405)
+                    mouse("windowactivate", "--sync", xid)
+                    drive("wait 500")
+                    assert mouse("getactivewindow").strip() == xid
+                    assert geometry()["WIDTH"] == "66"
+                    red = root_pixel()
+                    assert (
+                        red[:3] == bytes([255, 0, 0])
+                        and red[(33 * 66 + 33) * 3 : (33 * 66 + 33) * 3 + 3] != red[:3]
+                    )
+                    mouse("mousemove", 551, 406, "click", 1)
+                    drive("wait 400")
+                    green = root_pixel()
+                    assert green[:3] == bytes([0, 128, 0])
+                    assert geometry()["WIDTH"] == "66"
+                    subprocess.run(
+                        [
+                            "import",
+                            "-window",
+                            "root",
+                            str(
+                                Path(os.environ.get("DOT_TEST_ROOT", root))
+                                / "over-tile.png"
+                            ),
+                        ],
+                        check=True,
+                    )
+                    mouse("mousemove", 583, 438, "click", 1)
+                    drive("wait 700")
+                    assert int(geometry()["WIDTH"]) >= 350
+                    print(
+                        "PASS: minimized main, foreground tile took corner click, center opened chat"
+                    )
+                finally:
+                    tile.terminate()
+                    tile.wait(timeout=4)
+            else:
+                drive("click 33 33")
             drive("wait 500")
             if cycle == 0:
                 assert drive("find id:dot-files")["count"] == 0
