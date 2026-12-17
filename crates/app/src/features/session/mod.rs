@@ -36,7 +36,7 @@ impl Global for InertTestBackend {}
 
 mod dot;
 mod reads;
-pub(crate) use dot::{DotAttachment, DotDictation, DotTarget};
+pub(crate) use dot::{DotAttachment, DotDictation, DotTarget, DotTask};
 mod rpc;
 mod sleep;
 mod state;

@@ -1,6 +1,26 @@
 //! An optional second GPUI surface. Never owns the workspace or its agents.
-mod avatar;
+pub(crate) mod avatar;
 mod inventory;
+mod native;
+pub(crate) use inventory::Identity;
+#[derive(Default)]
+enum Scope {
+    #[default]
+    Off,
+    Pinned(Identity),
+    Assistant(Option<Identity>),
+}
+
+pub(crate) fn pin(target: Identity, cx: &mut App) {
+    cx.defer(move |cx| {
+        if inventory::sessions(cx)
+            .iter()
+            .any(|s| Identity::of(s, cx) == target)
+        {
+            change(Mode::Both, Scope::Pinned(target), cx);
+        }
+    });
+}
 use crate::features::workspace::Workspace;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,10 +34,16 @@ enum Mode {
 }
 
 struct Surfaces {
+    scope: Scope,
+    revision: u64,
+    drafts: std::collections::HashMap<Identity, inventory::Draft>,
+    task: Option<inventory::Confirmation>,
+    placement: Option<Bounds<Pixels>>,
     workspace: Option<WeakEntity<Workspace>>,
     avatar: Option<std::sync::Arc<Image>>,
     close: Option<Subscription>,
     panel: bool,
+    candidate: Option<std::sync::Arc<Image>>,
     avatar_error: bool,
     private: bool,
     quick: Option<std::rc::Rc<inventory::Quick>>,
@@ -33,6 +59,11 @@ impl Global for Surfaces {}
 
 pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, cx: &mut App) {
     cx.set_global(Surfaces {
+        scope: Scope::Off,
+        revision: 0,
+        drafts: Default::default(),
+        task: None,
+        placement: None,
         main,
         workspace,
         private: true,
@@ -41,6 +72,7 @@ pub fn install(main: AnyWindowHandle, workspace: Option<WeakEntity<Workspace>>, 
         avatar: None,
         close: None,
         panel: false,
+        candidate: None,
         avatar_error: false,
         dot: None,
         opening: false,
@@ -70,8 +102,26 @@ fn remove(dot: AnyWindowHandle, cx: &mut App) {
 }
 
 fn request(mode: Mode, cx: &mut App) {
-    inventory::clear(cx);
+    let scope = if mode == Mode::Main {
+        Scope::Off
+    } else {
+        let seed = cx
+            .global::<Surfaces>()
+            .workspace
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .and_then(|ws| ws.read(cx).dot_session())
+            .map(|s| Identity::of(&s, cx));
+        Scope::Assistant(seed)
+    };
+    change(mode, scope, cx);
+}
+fn change(mode: Mode, scope: Scope, cx: &mut App) {
+    inventory::park(cx);
     let state = cx.global_mut::<Surfaces>();
+    state.task = None;
+    state.revision += 1;
+    state.scope = scope;
     state.armed = None;
     state.wanted = mode;
     state.failed = false;
@@ -95,6 +145,9 @@ fn reconcile(cx: &mut App) {
         let _ = main.update(cx, |_, w, _| w.activate_window());
         if let Some(dot) = dot {
             cx.global_mut::<Surfaces>().dot = None;
+            let _ = dot.update(cx, |_, w, cx| {
+                cx.global_mut::<Surfaces>().placement = Some(w.bounds())
+            });
             remove(dot, cx);
         }
     } else if let Some(dot) = dot {
@@ -114,14 +167,25 @@ fn reconcile(cx: &mut App) {
         if !state.private {
             state.avatar = Some(avatar::load())
         }
-        let initial = if state.panel {
+        let initial = if state.panel && !matches!(state.scope, Scope::Pinned(_)) {
             expanded_size()
         } else {
             compact()
         };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, initial, cx)),
+            window_bounds: Some(
+                state
+                    .placement
+                    .map(|b| WindowBounds::Windowed(Bounds::new(b.origin, initial)))
+                    .unwrap_or_else(|| WindowBounds::centered(None, initial, cx)),
+            ),
             titlebar: None,
+            window_decorations: Some(WindowDecorations::Client),
+            window_background: WindowBackgroundAppearance::Transparent,
+            #[cfg(target_os = "macos")]
+            kind: WindowKind::Floating,
+            is_resizable: false,
+            window_min_size: Some(compact()),
             is_minimizable: false,
             app_id: Some("dev.gentle-shell.gpui".into()),
             ..Default::default()
@@ -146,7 +210,8 @@ fn reconcile(cx: &mut App) {
                     .detach();
                 }
                 Dot {
-                    expanded: cx.global::<Surfaces>().panel,
+                    expanded: cx.global::<Surfaces>().panel
+                        && !matches!(cx.global::<Surfaces>().scope, Scope::Pinned(_)),
                     ..Default::default()
                 }
             })
@@ -172,7 +237,7 @@ fn finish_open(dot: Option<AnyWindowHandle>, cx: &mut App) {
 }
 
 fn compact() -> Size<Pixels> {
-    size(px(156.), px(76.))
+    size(px(66.), px(66.))
 }
 
 pub(crate) struct Preferences {
@@ -188,6 +253,10 @@ pub(crate) fn presentation(on: bool, cx: &mut App) {
     let state = cx.global_mut::<Surfaces>();
     state.armed = None;
     state.private = on;
+    state.task = None;
+    if on {
+        state.drafts.clear();
+    }
     if !on && state.dot.is_some() {
         state.avatar = Some(avatar::load())
     }
@@ -219,7 +288,7 @@ pub(crate) fn preferences(cx: &App) -> Option<Preferences> {
                 let state = cx.global_mut::<Surfaces>();
                 state.panel = panel;
                 state.armed = None;
-                inventory::clear(cx);
+                inventory::park(cx);
                 cx.refresh_windows();
             });
         styles = styles.child(if state.panel == panel {
@@ -257,13 +326,20 @@ fn expanded_size() -> Size<Pixels> {
 #[derive(Default)]
 struct Dot {
     expanded: bool,
+    press: Option<Point<Pixels>>,
+    shaped: Option<(bool, u32)>,
     style: Option<bool>,
-    observing: Option<(EntityId, Subscription)>,
+    observing: std::collections::HashMap<EntityId, Subscription>,
+    revision: Option<u64>,
     pending: bool,
+    signal: Option<&'static str>,
 }
 impl Dot {
     fn invalidate(&mut self, cx: &mut Context<Self>) {
-        if !self.expanded || self.pending {
+        if !self.expanded && self.signal == Some(inventory::signal(cx)) {
+            return;
+        }
+        if self.pending {
             return;
         }
         self.pending = true;
@@ -273,9 +349,7 @@ impl Dot {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = false;
-                if this.expanded {
-                    cx.notify()
-                }
+                cx.notify()
             });
         })
         .detach();
@@ -292,18 +366,38 @@ impl Render for Dot {
             window.resize(if style { expanded_size() } else { compact() });
         }
         inventory::reconcile_draft(Some(window), cx);
-        let selected = if self.expanded {
-            inventory::selected(cx)
-        } else {
-            None
-        };
-        if selected.as_ref().map(Entity::entity_id) != self.observing.as_ref().map(|pair| pair.0) {
-            self.observing = selected.map(|s| {
-                (
-                    s.entity_id(),
-                    cx.observe(&s, |this, _, cx| this.invalidate(cx)),
-                )
+        let revision = cx.try_global::<Surfaces>().map_or(0, |s| s.revision);
+        if self
+            .revision
+            .replace(revision)
+            .is_some_and(|old| old != revision)
+            && cx.global::<Surfaces>().main.window_id() != window.window_handle().window_id()
+        {
+            self.expanded = style && !matches!(cx.global::<Surfaces>().scope, Scope::Pinned(_));
+            window.resize(if self.expanded {
+                expanded_size()
+            } else {
+                compact()
             });
+        }
+        let observed = if cx.has_global::<Surfaces>() {
+            if matches!(cx.global::<Surfaces>().scope, Scope::Assistant(_)) {
+                inventory::sessions(cx)
+            } else {
+                inventory::selected(cx).into_iter().collect()
+            }
+        } else {
+            vec![]
+        };
+        self.observing
+            .retain(|id, _| observed.iter().any(|s| s.entity_id() == *id));
+        for s in observed {
+            self.observing
+                .entry(s.entity_id())
+                .or_insert_with(|| cx.observe(&s, |this, _, cx| this.invalidate(cx)));
+        }
+        if self.expanded && cx.has_global::<Surfaces>() {
+            inventory::resume(window, cx);
         }
         let avatar = cx
             .try_global::<Surfaces>()
@@ -311,6 +405,55 @@ impl Render for Dot {
             .map_or_else(avatar::rose, |s| {
                 s.avatar.clone().unwrap_or_else(avatar::rose)
             });
+        let shape = (self.expanded, window.scale_factor().to_bits());
+        if self.shaped != Some(shape) {
+            self.shaped = Some(shape);
+            native::shape(window, self.expanded);
+        }
+        if !self.expanded {
+            let signal = inventory::signal(cx);
+            self.signal = Some(signal);
+            let rim = match signal {
+                "dot.waiting" => ui::warning(),
+                "dot.failed" => ui::danger(),
+                "dot.working" => ui::accent().opacity(0.55),
+                _ => ui::border(),
+            };
+            return div()
+                .id("dot-toggle")
+                .role(Role::Button)
+                .aria_label(format!("{} · {}", text(cx, "dot.toggle"), text(cx, signal)))
+                .size_full()
+                .rounded_full()
+                .overflow_hidden()
+                .bg(ui::screen_bg())
+                .border_1()
+                .border_color(rim)
+                .cursor_pointer()
+                .child(img(avatar).size_full())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _, _| this.press = Some(e.position)),
+                )
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, _| {
+                    if e.pressed_button == Some(MouseButton::Left)
+                        && this.press.is_some_and(|p| {
+                            f32::from(p.x - e.position.x).hypot(f32::from(p.y - e.position.y)) > 3.
+                        })
+                    {
+                        this.press = None;
+                        w.start_window_move();
+                    }
+                }))
+                .on_click(cx.listener(|this, click: &ClickEvent, w, cx| {
+                    if this.press.take().is_some() || matches!(click, ClickEvent::Keyboard(_)) {
+                        this.expanded = true;
+                        w.resize(expanded_size());
+                        cx.notify();
+                    }
+                }))
+                .into_any_element();
+        }
         let bar = h_flex()
             .justify_center()
             .gap_1()
@@ -330,7 +473,7 @@ impl Render for Dot {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.expanded = !this.expanded;
                         cx.global_mut::<Surfaces>().armed = None;
-                        inventory::clear(cx);
+                        inventory::park(cx);
                         window.resize(if this.expanded {
                             expanded_size()
                         } else {
@@ -369,7 +512,7 @@ impl Render for Dot {
                     .on_click(|_, _, cx| request(Mode::Main, cx)),
             );
         }
-        panel
+        panel.into_any_element()
     }
 }
 

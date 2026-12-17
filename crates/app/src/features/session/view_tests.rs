@@ -9026,3 +9026,32 @@ fn gentle_dot_checks_the_selected_file_and_destination(cx: &mut TestAppContext) 
     assert!(sent[0]["message"].as_str().unwrap().contains("compact.txt"));
     assert_eq!(composer_text(&view, cx), "independent");
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_cancellation_is_bound_to_a_live_job_and_capability(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["cancel_job"], cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |v, cx| {
+        let tasks = v.dot_tasks();
+        let job = tasks.iter().find(|t| t.id == "job-1").unwrap();
+        let helper = tasks.iter().find(|t| t.id == "agent-1").unwrap();
+        assert!(job.cancellable);
+        assert!(!helper.cancellable);
+        let mut stale = job.clone();
+        stale.started = Some(2);
+        v.dot_cancel_task(&stale, cx);
+        v.dot_cancel_task(helper, cx);
+        assert!(v.desktop.session().pending().is_none());
+        v.dot_cancel_task(job, cx);
+        assert_eq!(
+            v.desktop.session().pending().unwrap().1.as_str(),
+            "cancel_job"
+        );
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|k| k == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert!(!commands.iter().any(|c| c["type"] == "abort"));
+}

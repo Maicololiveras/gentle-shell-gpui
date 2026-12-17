@@ -317,3 +317,58 @@ impl SessionView {
             .collect()
     }
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DotTask {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) status: String,
+    pub(crate) started: Option<u64>,
+    pub(crate) cancellable: bool,
+    epoch: u64,
+}
+impl SessionView {
+    pub(crate) fn dot_tasks(&self) -> Vec<DotTask> {
+        let Some(epoch) = self.dot_epoch() else {
+            return vec![];
+        };
+        let mut rows = vec![];
+        if self.desktop.jobs_ready() {
+            for j in self.desktop.jobs() {
+                rows.push(DotTask {
+                    id: j.id.clone(),
+                    label: j.label.clone(),
+                    status: j.status.clone(),
+                    started: Some(j.started_at),
+                    epoch,
+                    cancellable: self.desktop.cancel_job_supported()
+                        && super::state::desktop::output::is_running(j),
+                });
+            }
+        }
+        if self.desktop.subagents_ready() {
+            for a in self.desktop.subagents() {
+                rows.push(DotTask {
+                    id: a.id.clone(),
+                    label: a.agent.clone(),
+                    status: a.status.clone(),
+                    started: None,
+                    epoch,
+                    cancellable: self.desktop.cancel_subagent_supported() && a.status == "running",
+                });
+            }
+        }
+        rows
+    }
+    pub(crate) fn dot_cancel_task(&mut self, task: &DotTask, cx: &mut Context<Self>) {
+        if !task.cancellable || !self.dot_tasks().contains(task) {
+            return;
+        }
+        if task.started.is_some() {
+            self.cancel_running_job(task.id.clone(), cx);
+        } else {
+            let applied = self.desktop.cancel_subagent(task.id.clone());
+            self.apply_supervision(applied, cx);
+        }
+    }
+}

@@ -38,15 +38,123 @@ fn remote_live(at: &SessionRef, cx: &App) -> bool {
     })
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Identity {
+    entity: EntityId,
+    conversation: u64,
+    remote: Option<(String, String)>,
+}
+impl Identity {
+    pub(crate) fn of(session: &Entity<SessionView>, cx: &App) -> Self {
+        let v = session.read(cx);
+        Self {
+            entity: session.entity_id(),
+            conversation: v.conversation(),
+            remote: v
+                .remote_session()
+                .map(|r| (r.machine.clone(), r.session.clone())),
+        }
+    }
+}
+pub(super) fn sessions(cx: &App) -> Vec<Entity<SessionView>> {
+    cx.try_global::<Surfaces>()
+        .and_then(|s| s.workspace.as_ref())
+        .and_then(WeakEntity::upgrade)
+        .map(|ws| ws.read(cx).dot_sessions())
+        .unwrap_or_default()
+}
 pub(super) fn selected(cx: &App) -> Option<Entity<SessionView>> {
-    cx.try_global::<Surfaces>()?
-        .workspace
-        .as_ref()?
-        .upgrade()?
-        .read(cx)
-        .dot_session()
+    let id = match &cx.try_global::<Surfaces>()?.scope {
+        Scope::Pinned(id) | Scope::Assistant(Some(id)) => id,
+        _ => return None,
+    };
+    sessions(cx)
+        .into_iter()
+        .find(|s| &Identity::of(s, cx) == id)
 }
 
+/// Coalesced state cue only. Never put titles, previews or tool data on the orb.
+pub(super) fn signal(cx: &App) -> &'static str {
+    let Some(s) = selected(cx) else {
+        return "dot.unknown";
+    };
+    let view = s.read(cx);
+    if !view.backend_up() || view.remote_session().is_some_and(|r| !remote_live(r, cx)) {
+        "dot.stale"
+    } else if view.needs_you() {
+        "dot.waiting"
+    } else if view.is_running() || view.is_running_shell() {
+        "dot.working"
+    } else if view.dot_error() {
+        "dot.failed"
+    } else if view.dot_queued() {
+        "dot.queued"
+    } else {
+        "dot.idle"
+    }
+}
+
+pub(super) struct Draft {
+    value: String,
+    file: Option<DotAttachment>,
+    target: Rc<DotTarget>,
+}
+pub(super) fn park(cx: &mut App) {
+    let state = cx.global_mut::<Surfaces>();
+    state.armed = None;
+    state.task = None;
+    if let Some(q) = state.quick.clone()
+        && let Some(input) = &q.input
+        && let Some(session) = q.session.upgrade()
+        && q.valid(&session, cx)
+    {
+        let id = Identity::of(&session, cx);
+        let value = input.read(cx).value().to_string();
+        let file = q.attachment.borrow_mut().take();
+        if !value.is_empty() || file.is_some() {
+            cx.global_mut::<Surfaces>().drafts.insert(
+                id,
+                Draft {
+                    value,
+                    file,
+                    target: q.target.clone(),
+                },
+            );
+        }
+    }
+    clear(cx);
+}
+pub(super) fn resume(window: &mut Window, cx: &mut App) {
+    let state = cx.global::<Surfaces>();
+    if state.private || state.quick.is_some() || state.drafts.is_empty() {
+        return;
+    }
+    let Some(session) = selected(cx) else {
+        return;
+    };
+    let id = Identity::of(&session, cx);
+    if !session.read(cx).backend_up()
+        || session
+            .read(cx)
+            .remote_session()
+            .is_some_and(|at| !remote_live(at, cx))
+    {
+        return;
+    }
+    let Some(draft) = cx.global_mut::<Surfaces>().drafts.remove(&id) else {
+        return;
+    };
+    if let Some(q) = Quick::begin(
+        &Destination(id.entity, id.conversation),
+        &draft.target,
+        window,
+        cx,
+    ) && let Some(input) = &q.input
+    {
+        input.update(cx, |i, cx| i.set_value(draft.value, window, cx));
+        *q.attachment.borrow_mut() = draft.file;
+    }
+}
 #[derive(Clone)]
 struct Destination(EntityId, u64);
 impl Destination {
@@ -62,7 +170,8 @@ impl Destination {
             };
             let _ = state.main.update(cx, |_, window, cx| {
                 window.activate_window();
-                let _ = workspace.update(cx, |workspace, cx| workspace.dot_composer(window, cx));
+                let _ =
+                    workspace.update(cx, |workspace, cx| workspace.dot_composer(at.0, window, cx));
                 if files && resolve(&at, cx).is_some() {
                     session.update(cx, |s, cx| s.dot_files(window, cx));
                 }
@@ -161,8 +270,191 @@ fn controls(destination: Destination, session: &Entity<SessionView>, cx: &App) -
     quick_controls(actions, quick, session, index, cx)
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct Confirmation(Identity, crate::features::session::DotTask);
+
+fn overview(cx: &App) -> Div {
+    let state = cx.global::<Surfaces>();
+    let mut rows = v_flex().gap_1();
+    let Scope::Assistant(current) = &state.scope else {
+        return rows.child(ui::section_label(text(cx, "dot.fixed")));
+    };
+    rows = rows.child(ui::section_label(text(cx, "dot.assistant")));
+    let all = sessions(cx);
+    for (i, s) in all.iter().enumerate() {
+        let id = Identity::of(s, cx);
+        let view = s.read(cx);
+        let live = view.backend_up() && view.remote_session().is_none_or(|r| remote_live(r, cx));
+        let status = if !live {
+            "dot.stale"
+        } else if view.needs_you() {
+            "dot.waiting"
+        } else if view.is_running() || view.is_running_shell() {
+            "dot.working"
+        } else if view.dot_error() {
+            "dot.failed"
+        } else if view.dot_queued() {
+            "dot.queued"
+        } else {
+            "dot.idle"
+        };
+        let title = if state.private {
+            format!("{} {}", text(cx, "dot.session"), i + 1)
+        } else {
+            let machine = view
+                .remote_session()
+                .map(|r| r.machine_name.clone())
+                .unwrap_or_else(|| text(cx, "dot.local").to_string());
+            format!("{} · {}", machine, view.title())
+        };
+        let mut button = ActionButton::new(("dot-select", i))
+            .small()
+            .label(title.chars().take(32).collect::<String>())
+            .disabled(!live || state.private);
+        if current.as_ref() == Some(&id) {
+            button = button.primary();
+        }
+        let pick = id.clone();
+        let button=button.on_click(move|_,_,cx|{
+            let state=cx.global::<Surfaces>();
+            if state.private || !matches!(&state.scope,Scope::Assistant(existing) if existing.as_ref()!=Some(&pick)){return;}
+            if !sessions(cx).iter().any(|s|Identity::of(s,cx)==pick && s.read(cx).backend_up() && s.read(cx).remote_session().is_none_or(|r|remote_live(r,cx))){return;}
+            park(cx);
+            cx.global_mut::<Surfaces>().scope=Scope::Assistant(Some(pick.clone()));
+            cx.refresh_windows();
+        });
+        rows = rows.child(h_flex().gap_1().child(button).child(activity(status, cx)));
+    }
+    if let Some(r) = remote::get(cx) {
+        for m in r.machines() {
+            let name = if state.private {
+                text(cx, "dot.machine").to_string()
+            } else {
+                m.saved.name.clone()
+            };
+            if !m.has_current_inventory() {
+                rows = rows.child(
+                    h_flex()
+                        .gap_1()
+                        .child(name)
+                        .child(activity("dot.stale", cx)),
+                );
+                continue;
+            }
+            for info in m.sessions.iter().filter(|i| !i.closed) {
+                if all.iter().any(|s| {
+                    s.read(cx)
+                        .remote_session()
+                        .is_some_and(|r| r.machine == m.saved.fingerprint && r.session == info.id)
+                }) {
+                    continue;
+                }
+                let label = if state.private {
+                    text(cx, "dot.session").to_string()
+                } else {
+                    info.title.clone()
+                };
+                let key = if info.restored || info.hibernated {
+                    "dot.interrupted"
+                } else {
+                    match info.activity.map(|a| a.as_str()) {
+                        Some("working") => "dot.working",
+                        Some("idle") => "dot.idle",
+                        Some("waiting") => "dot.waiting",
+                        Some("error") => "dot.failed",
+                        _ => "dot.unknown",
+                    }
+                };
+                rows = rows.child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().truncate().child(format!("{name} · {label}")))
+                        .child(activity(key, cx)),
+                );
+            }
+            if !state.private
+                && let Some(bots) = &m.bots.listed
+            {
+                for bot in bots {
+                    rows = rows.child(div().truncate().child(format!(
+                        "{name} · {} · {}",
+                        text(cx, "dot.bot"),
+                        bot.spec.name
+                    )));
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn work(session: &Entity<SessionView>, private: bool, cx: &App) -> Div {
+    let mut rows = v_flex().gap_1();
+    for (i, task) in session.read(cx).dot_tasks().into_iter().enumerate() {
+        let kind = text(
+            cx,
+            if task.started.is_some() {
+                "dot.job"
+            } else {
+                "dot.helper"
+            },
+        );
+        let label = if private {
+            format!("{kind} {}", i + 1)
+        } else {
+            format!("{kind} {} · {}", task.id, task.label)
+        };
+        let status = match task.status.as_str() {
+            "running" => "dot.working",
+            "completed" | "done" | "finished" => "dot.done",
+            "failed" | "error" => "dot.failed",
+            "cancelled" | "stopped" => "dot.interrupted",
+            _ => "dot.unknown",
+        };
+        let mut row = h_flex()
+            .gap_1()
+            .child(div().flex_1().truncate().child(label))
+            .child(activity(status, cx));
+        if task.cancellable && !private {
+            let id = Identity::of(session, cx);
+            let confirm =
+                cx.global::<Surfaces>().task == Some(Confirmation(id.clone(), task.clone()));
+            row = row.child(
+                ActionButton::new(("dot-task", i))
+                    .small()
+                    .danger()
+                    .label(text(
+                        cx,
+                        if confirm {
+                            "dot.confirm"
+                        } else {
+                            "dot.stopTask"
+                        },
+                    ))
+                    .on_click(move |_, _, cx| {
+                        let Some(s) = resolve(&Destination(id.entity, id.conversation), cx) else {
+                            return;
+                        };
+                        if Identity::of(&s, cx) != id || !s.read(cx).dot_tasks().contains(&task) {
+                            return;
+                        }
+                        let token = Confirmation(id.clone(), task.clone());
+                        let state = cx.global_mut::<Surfaces>();
+                        if confirm && state.task.take() == Some(token) {
+                            s.update(cx, |v, cx| v.dot_cancel_task(&task, cx));
+                        } else if !confirm {
+                            state.task = Some(Confirmation(id.clone(), task.clone()));
+                        }
+                        cx.refresh_windows();
+                    }),
+            );
+        }
+        rows = rows.child(row);
+    }
+    rows
+}
 pub(super) fn panel(cx: &App) -> impl IntoElement {
-    let mut list = v_flex().gap_2().p_2();
+    let mut list = v_flex().gap_2().p_2().child(overview(cx));
     if let Some(session) = selected(cx) {
         let view = session.read(cx);
         let private = cx.global::<Surfaces>().private;
@@ -193,6 +485,9 @@ pub(super) fn panel(cx: &App) -> impl IntoElement {
                 .child(div().flex_1().truncate().child(title))
                 .child(activity(key, cx)),
         );
+        if available {
+            list = list.child(work(&session, private, cx));
+        }
         if !private && available && view.dot_error() {
             list = list.child(text(cx, "dot.guidance"));
         } else if !private && available {
@@ -234,7 +529,7 @@ pub(super) struct Quick {
     session: WeakEntity<SessionView>,
     mic: Rc<DotDictation>,
     id: EntityId,
-    target: DotTarget,
+    target: Rc<DotTarget>,
     input: Option<Entity<InputState>>,
     attachment: RefCell<Option<DotAttachment>>,
     busy: Cell<bool>,
@@ -325,7 +620,7 @@ impl Quick {
             session: session.downgrade(),
             mic: Rc::default(),
             id: session.entity_id(),
-            target,
+            target: Rc::new(target),
             input,
             attachment: RefCell::default(),
             busy: Cell::default(),
@@ -523,7 +818,7 @@ fn quick_controls(
             );
         }
         if active.failed.get() {
-            card = card.child(text(cx, "dot.invalid"));
+            card = card.child(text(cx, "dot.invalidMessage"));
         }
     }
     if session.read(cx).dictating(&active.mic) {
