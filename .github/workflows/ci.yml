@@ -5,6 +5,7 @@ name: CI
 
 on:
   push:
+    # qa/dot-macos is a temporary test branch; never merge this trigger.
     branches: [main, qa/dot-macos]
     paths-ignore: ["**.md", "packaging/icons/**"]
   pull_request:
