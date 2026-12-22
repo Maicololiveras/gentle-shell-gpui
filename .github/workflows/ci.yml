@@ -30,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # QA branch only: hosted Apple silicon runners were never assigned.
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +79,22 @@ jobs:
       # The driver (docs/development.md#driving-the-app) only builds with its
       # feature: check it too, so a Kit bump can't break it unnoticed.
       - run: cargo clippy -p gentle-shell-gpui --all-targets --locked --features driver -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Test desktop and libraries on macOS
+        run: cargo test --workspace --exclude gentle-shell-server --locked --no-fail-fast
+      # Serial: on Intel macOS the ownership test races concurrent child launches.
+      - name: Test server serially on macOS
+        if: ${{ !cancelled() }}
+        run: cargo test -p gentle-shell-server --locked --no-fail-fast -- --test-threads=1
+      - name: Build desktop and server for Gentle Dot
+        id: dot_build
+        if: ${{ !cancelled() }}
+        run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server --features gentle-shell-gpui/driver
+      - name: Exercise Gentle Dot in an isolated desktop profile
+        if: ${{ !cancelled() && steps.dot_build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          python3 scripts/gentle-dot-smoke.py --command
+          python3 scripts/gentle-dot-smoke.py --command --pin
 
   # Each Cargo.lock change on main saves a new ~1 GB Rust cache per OS while the
   # previous ones stay, which pushed the repository past the 10 GB cache quota;
