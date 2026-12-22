@@ -1,7 +1,17 @@
 //! Native frame and hit-test policy, applied only when the surface or scale changes.
+#[cfg(target_os = "macos")]
+#[path = "native/macos_docking.rs"]
+pub(super) mod docking;
+#[cfg(any(target_os = "macos", test))]
+mod macos_surface;
+#[cfg(not(target_os = "macos"))]
 use gpui_kit::Window;
+#[cfg(target_os = "macos")]
+pub(super) use macos_surface::Surface;
+#[cfg(not(target_os = "macos"))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn shape(window: &Window, expanded: bool) {
     let Ok(raw) = HasWindowHandle::window_handle(window) else {
         return;
@@ -50,17 +60,6 @@ pub(super) fn shape(window: &Window, expanded: bool) {
                     }
                 }
             }
-        }
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(h) => {
-            use objc2_app_kit::NSView;
-            // SAFETY: the window owns this view for the duration of the borrow.
-            let view = unsafe { &*h.ns_view.cast::<NSView>().as_ptr() };
-            if let Some(w) = view.window() {
-                w.setHasShadow(expanded);
-                w.setLevel(3);
-            }
-            let _ = diameter;
         }
         _ => {}
     }

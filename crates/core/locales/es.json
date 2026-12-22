@@ -51,6 +51,8 @@
   "dot.failed": "Error",
   "dot.unknown": "Estado no disponible",
   "dot.title": "Gentle Dot",
+  "dot.hotkeyUnavailable": "Ctrl+Alt+Espacio no está disponible. Es posible que otra aplicación lo esté usando.",
+  "dot.trayUnavailable": "El icono de Gentle Dot no está disponible en la bandeja del sistema.",
   "dot.description": "Conserva las sesiones en una ventana compacta independiente. Solo burbuja minimiza la ventana principal.",
   "dot.main": "Principal",
   "dot.both": "Ambas ventanas",

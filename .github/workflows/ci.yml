@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, qa/dot-macos]
     paths-ignore: ["**.md", "packaging/icons/**"]
   pull_request:
     paths-ignore: ["**.md", "packaging/icons/**"]
@@ -85,7 +85,7 @@ jobs:
   # (macOS: 18 min instead of 2). Keep only the newest cache of each kind.
   prune-caches:
     needs: test
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # One prune at a time: two runs listing the same caches would race on delete.
     concurrency:

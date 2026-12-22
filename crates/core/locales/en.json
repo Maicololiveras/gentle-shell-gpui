@@ -51,6 +51,8 @@
   "dot.failed": "Error",
   "dot.unknown": "Status unavailable",
   "dot.title": "Gentle Dot",
+  "dot.hotkeyUnavailable": "Ctrl+Alt+Space is unavailable. Another app may be using it.",
+  "dot.trayUnavailable": "The Gentle Dot tray icon is unavailable.",
   "dot.description": "Keep sessions running in a separate compact window. Bubble only minimizes the main window.",
   "dot.main": "Main window",
   "dot.both": "Both windows",
