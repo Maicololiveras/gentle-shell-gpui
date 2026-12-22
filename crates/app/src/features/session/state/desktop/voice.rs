@@ -138,6 +138,39 @@ impl Voice {
         self.supported() && self.seeded && !self.unavailable
     }
 
+    pub(in crate::features::session) fn settled(&self) -> bool {
+        self.pending.is_none()
+            && self.queued.is_none()
+            && !self.read_due
+            && self.machine.phase() == VoicePhase::Idle
+    }
+
+    pub(in crate::features::session) fn can_dictate(&self) -> bool {
+        self.available()
+            && self.settled()
+            && self.machine.installed()
+            && !self.machine.installing()
+            && !self.confirming
+            && self.capabilities.as_ref().is_some_and(|c| {
+                [
+                    DesktopMethod::VoiceStart,
+                    DesktopMethod::VoiceStop,
+                    DesktopMethod::VoiceCancel,
+                ]
+                .iter()
+                .all(|m| c.supports(*m))
+            })
+    }
+
+    /// On dismissal the start may still be behind another Desktop request.
+    pub(in crate::features::session) fn discard_dot(&mut self) {
+        if self.queued == Some(Action::Start) {
+            self.queued = None;
+        } else if self.pending == Some(Action::Start) || self.recording() {
+            self.queued = Some(Action::Cancel);
+        }
+    }
+
     /// The recording/install machine, as the server last moved it.
     pub(in crate::features::session) fn machine(&self) -> &VoiceMachine {
         &self.machine

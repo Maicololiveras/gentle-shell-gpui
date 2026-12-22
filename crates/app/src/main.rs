@@ -61,6 +61,7 @@ fn main() {
         Some("--tab") => std::process::exit(workspace_cli::run(workspace_commands::parse_tab(
             &args.collect::<Vec<_>>(),
         ))),
+        Some("--themedot") => std::process::exit(features::companion::avatar::cli(args.collect())),
         Some("--device") => std::process::exit(features::devices::cli::run(args.collect())),
         Some("--browser") => std::process::exit(features::browser::cli::run(args.collect())),
         Some("--screen") => std::process::exit(features::screen::cli::run(args.collect())),

@@ -377,10 +377,13 @@ impl Workspace {
                 cx,
             );
         } else {
+            let dot = self
+                .dot_tab(tab.space, tab.id)
+                .map(|s| crate::features::companion::Identity::of(&s, cx));
             self.open_owned_menu(
                 "tab-menu",
                 position,
-                move |menu, _, cx| Self::tab_actions_menu(menu, weak, tab, cx),
+                move |menu, _, cx| Self::tab_actions_menu(menu, weak, tab, dot, cx),
                 window,
                 cx,
             );

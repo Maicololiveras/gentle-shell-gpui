@@ -34,7 +34,9 @@ pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
 #[cfg(test)]
 impl Global for InertTestBackend {}
 
+mod dot;
 mod reads;
+pub(crate) use dot::{DotAttachment, DotDictation, DotTarget, DotTask};
 mod rpc;
 mod sleep;
 mod state;
@@ -265,6 +267,7 @@ pub struct SessionView {
     /// A send while recording cut the transcription: its final text is
     /// committed over the provisional region and auto-submitted once.
     voice_send_pending: bool,
+    dot_dictation: Option<std::rc::Rc<DotDictation>>,
     /// Voice is writing the composer right now: its own Change events must
     /// not detach the provisional region.
     voice_writing: bool,
@@ -604,6 +607,7 @@ impl SessionView {
             composer_focused: false,
             voice_provisional: None,
             voice_send_pending: false,
+            dot_dictation: None,
             voice_writing: false,
             composer_pulse: None,
             kisses: Vec::new(),

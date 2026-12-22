@@ -92,6 +92,49 @@ impl Workspace {
         self.open_relay_session(action.0.clone(), false, window, cx);
     }
 
+    /// Only built, existing panes. Never hydrate a sleeping tab to populate Dot.
+    pub(crate) fn dot_sessions(&self) -> Vec<Entity<SessionView>> {
+        self.spaces
+            .iter()
+            .flat_map(|space| space.tabs.iter())
+            .flat_map(|tab| tab.leaves())
+            .filter_map(|id| self.panes.get(&id)?.session.clone())
+            .collect()
+    }
+
+    pub(super) fn dot_tab(&self, space: usize, id: usize) -> Option<Entity<SessionView>> {
+        let pane = self
+            .spaces
+            .get(space)?
+            .tabs
+            .iter()
+            .find(|t| t.id == id)?
+            .focused()?;
+        self.panes.get(&pane)?.session.clone()
+    }
+
+    /// Seed assistant selection once, on activation only.
+    pub(crate) fn dot_session(&self) -> Option<Entity<SessionView>> {
+        self.panes.get(&self.tab()?.focused()?)?.session.clone()
+    }
+
+    pub(crate) fn dot_composer(
+        &mut self,
+        target: gpui_kit::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlay(window, cx);
+        if let Some(id) = self.panes.iter().find_map(|(id, p)| {
+            p.session
+                .as_ref()
+                .filter(|s| s.entity_id() == target)
+                .map(|_| *id)
+        }) {
+            self.reveal_pane(id, window, cx);
+        }
+    }
+
     pub(super) fn open_relay_session(
         &mut self,
         at: crate::features::remote::SessionRef,

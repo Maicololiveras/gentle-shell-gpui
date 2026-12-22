@@ -44,6 +44,7 @@ impl SettingsView {
                     .child(self.telemetry_section(cx)),
             ),
             SettingsPage::GeneralFeedback => Some(page_.child(self.bug_report_section(cx))),
+            SettingsPage::GentleDot => Some(general::gentle_dot(cx)),
             SettingsPage::AppearanceWorkspace
             | SettingsPage::AppearanceTools
             | SettingsPage::AppearanceTypography

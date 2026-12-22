@@ -436,6 +436,15 @@ impl SessionView {
                 });
             }
         }
+        if self.dot_dictation.is_some() {
+            // Never stream provisional or final Dot text into the main draft.
+            if applied.transcript.as_ref().is_some_and(|t| t.truncated) {
+                let note = language::text(cx, "session.voice.truncated");
+                self.toast(Notification::warning(note), cx);
+            }
+            self.route_dictation(applied.transcript.map(|t| t.text), cx);
+            return;
+        }
         if let Some(partial) = applied.partial {
             self.in_window(cx, move |this, window, cx| {
                 this.voice_write_partial(partial, window, cx);
@@ -1464,6 +1473,29 @@ impl SessionView {
     /// draft, as Pi's own Esc puts them back.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
         self.stop_then(false, cx);
+    }
+
+    /// A confirmation expires on a new turn, reconnect, or an earlier stop.
+    pub(crate) fn dot_turn(&self) -> Option<(Instant, u64)> {
+        let since = self.turn_since()?;
+        if !self.is_running()
+            || self.is_running_shell()
+            || self.live.stopping.is_some()
+            || self.needs_you()
+        {
+            return None;
+        }
+        let epoch = match self.link()? {
+            Link::Local(_) => 0,
+            Link::Remote(session) => session.ready_attachment()?,
+        };
+        Some((since, epoch))
+    }
+
+    pub(crate) fn stop_dot_turn(&mut self, expected: (Instant, u64), cx: &mut Context<Self>) {
+        if self.dot_turn() == Some(expected) {
+            self.stop(cx);
+        }
     }
 
     /// [`Self::stop`], but the queued messages go as a new prompt once the

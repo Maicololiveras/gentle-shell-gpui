@@ -9153,3 +9153,166 @@ fn model_picker_keys_need_the_tab_focused(cx: &mut TestAppContext) {
         "its own Esc closes it"
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_stop_rejects_a_stale_confirmation_and_duplicate(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let (since, epoch) = view.dot_turn().unwrap();
+        view.stop_dot_turn((since, epoch + 1), cx);
+        assert!(view.live.stopping.is_none());
+        view.stop_dot_turn((since, epoch), cx);
+        view.stop_dot_turn((since, epoch), cx);
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "abort"));
+    backend.settle(&view, cx, |_| true);
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| command["type"] == "abort")
+            .count(),
+        1
+    );
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "draft");
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let target = view.dot_target().unwrap();
+        for invalid in [" ", " !echo", "/settings", "two\nlines", &"a".repeat(2049)] {
+            assert!(!view.dot_send(&target, invalid, None, cx));
+        }
+        view.transcript.running = true;
+        assert!(!view.dot_send(&target, "busy", None, cx));
+        view.transcript.running = false;
+        view.conversation += 1;
+        assert!(!view.dot_send(&target, "stale", None, cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.apply_state(
+            &json!({"model":{"provider":"test-connector","id":"simulated"},"thinkingLevel":"high"}),
+        );
+        let previous = view.dot_target().unwrap();
+        view.set_session_profile(Some("other".into()), cx);
+        assert!(!view.dot_send(&previous, "changed profile", None, cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.models.thinking = "low".into();
+        assert!(!view.dot_send(&previous, "changed thinking", None, cx));
+        view.models.thinking = "high".into();
+        view.models.current.as_mut().unwrap().provider = "other".into();
+        assert!(!view.dot_send(&previous, "changed provider", None, cx));
+        view.models.current.as_mut().unwrap().provider = "test-connector".into();
+        assert!(!view.dot_voice());
+        view.activity.queue = gentle_core::message_queue::parse(&json!({"steering":["queued"]}));
+        assert!(!view.dot_send(&previous, "queued", None, cx));
+        view.activity.queue.clear();
+        assert!(view.dot_matches(&previous));
+        let target = view.dot_target().unwrap();
+        assert!(view.dot_send(&target, "hello", None, cx));
+        assert!(!view.dot_send(&target, "duplicate", None, cx));
+        assert_eq!(view.session_profile(), Some("fixture"));
+        assert_eq!(view.models.current.as_ref().unwrap().id, "simulated");
+        assert_eq!(view.models.thinking, "high");
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[gpui::test]
+fn gentle_dot_shows_only_conversation_text_and_blocks_failed_prompts(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| {
+        view.transcript.items.push(Item::User {
+            text: "hello".into(),
+            images: vec![],
+        });
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![
+                Block::Thinking("hidden".into()),
+                Block::Text("world".into()),
+                Block::ToolCall,
+            ],
+            streaming: false,
+            error: None,
+        });
+        assert_eq!(
+            view.dot_messages(),
+            vec![(false, "world".into()), (true, "hello".into())]
+        );
+        view.transcript
+            .notice(NoticeLevel::Error, "simulated connector revoked".into());
+        assert!(view.dot_error());
+        assert!(view.dot_target().is_none());
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_checks_the_selected_file_and_destination(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "independent");
+    let backend = Backend::start(&view, cx);
+    let path = backend.dir.join("compact.txt");
+    std::fs::write(&path, "fixture").unwrap();
+    view.update(cx, |v, cx| {
+        assert!(v.dot_loader().unwrap()(backend.dir.clone()).is_none());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        assert!(attachment.check().unwrap()());
+        std::fs::write(&path, "changed size").unwrap();
+        assert!(!attachment.check().unwrap()());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        let target = v.dot_target().unwrap();
+        v.conversation += 1;
+        assert!(!v.dot_send(&target, "check", Some(&attachment), cx));
+        let target = v.dot_target().unwrap();
+        assert!(v.dot_send(&target, "check", Some(&attachment), cx));
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    let sent: Vec<_> = commands.iter().filter(|c| c["type"] == "prompt").collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["message"].as_str().unwrap().contains("compact.txt"));
+    assert_eq!(composer_text(&view, cx), "independent");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_cancellation_is_bound_to_a_live_job_and_capability(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["cancel_job"], cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |v, cx| {
+        let tasks = v.dot_tasks();
+        let job = tasks.iter().find(|t| t.id == "job-1").unwrap();
+        let helper = tasks.iter().find(|t| t.id == "agent-1").unwrap();
+        assert!(job.cancellable);
+        assert!(!helper.cancellable);
+        let mut stale = job.clone();
+        stale.started = Some(2);
+        v.dot_cancel_task(&stale, cx);
+        v.dot_cancel_task(helper, cx);
+        assert!(v.desktop.session().pending().is_none());
+        v.dot_cancel_task(job, cx);
+        assert_eq!(
+            v.desktop.session().pending().unwrap().1.as_str(),
+            "cancel_job"
+        );
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|k| k == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert!(!commands.iter().any(|c| c["type"] == "abort"));
+}

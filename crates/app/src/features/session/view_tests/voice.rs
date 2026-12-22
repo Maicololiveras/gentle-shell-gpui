@@ -571,3 +571,74 @@ fn a_user_edit_inside_the_region_detaches_without_clobbering(cx: &mut TestAppCon
     assert!(text.contains('X'), "{text}");
     assert!(text.contains("nuevo"), "{text}");
 }
+
+#[gpui::test]
+fn gentle_dot_dictation_owns_only_its_final_text(cx: &mut TestAppContext) {
+    let (view, cx) = voice_tab(true, cx);
+    view.update(cx, |v, _| {
+        v.runs_on = Some(gentle_core::backend::Backend::Command {
+            prefix: vec!["fixture".into()],
+        });
+        assert!(!v.compact_mic());
+        v.runs_on = None;
+        assert!(v.compact_mic());
+    });
+    type_text(&view, cx, "main draft");
+    let owner = std::rc::Rc::new(crate::features::session::DotDictation::default());
+    occupy(&view, cx);
+    view.update(cx, |v, cx| v.start_dictation(owner.clone(), cx));
+    let (id, method) = pump(&view, cx);
+    assert_eq!(method, "voice_start");
+    answer(&view, cx, &id, json!({"ok":true}));
+    feed(&view, cx, &event(2, status(true, true, false)));
+    feed(&view, cx, &partial_event(3, "provisional"));
+    assert_eq!(composer_text(&view, cx), "main draft");
+    assert!(owner.take().is_none());
+    occupy(&view, cx);
+    view.update(cx, |v, cx| v.finish_dictation(&owner, false, cx));
+    let (id, method) = pump(&view, cx);
+    assert_eq!(method, "voice_stop");
+    answer(&view, cx, &id, json!({"ok":true}));
+    feed(&view, cx, &final_event(4, "compact only"));
+    assert_eq!(owner.take().as_deref(), Some("compact only"));
+    assert!(owner.take().is_none());
+    assert_eq!(composer_text(&view, cx), "main draft");
+}
+
+#[gpui::test]
+fn gentle_dot_dismissal_revokes_queued_and_active_capture(cx: &mut TestAppContext) {
+    let (view, cx) = voice_tab(true, cx);
+    let owner = std::rc::Rc::new(crate::features::session::DotDictation::default());
+    occupy(&view, cx);
+    view.update(cx, |v, cx| {
+        v.start_dictation(owner.clone(), cx);
+        v.finish_dictation(&owner, true, cx);
+        assert!(!v.dictating(&owner));
+        v.desktop.session().abandon();
+        assert!(v.desktop.voice_pump().sends.is_empty());
+    });
+    occupy(&view, cx);
+    view.update(cx, |v, cx| v.start_dictation(owner.clone(), cx));
+    let (id, _) = pump(&view, cx);
+    answer(&view, cx, &id, json!({"ok":true}));
+    feed(&view, cx, &event(2, status(true, true, false)));
+    occupy(&view, cx);
+    view.update(cx, |v, cx| v.finish_dictation(&owner, true, cx));
+    let (id, method) = pump(&view, cx);
+    assert_eq!(method, "voice_cancel");
+    feed(&view, cx, &final_event(3, "discard"));
+    answer(&view, cx, &id, json!({"ok":true}));
+    assert!(owner.take().is_none());
+    assert!(composer_text(&view, cx).is_empty());
+}
+
+#[gpui::test]
+fn gentle_dot_requires_an_installed_model(cx: &mut TestAppContext) {
+    let (view, cx) = voice_tab(false, cx);
+    view.update(cx, |v, cx| {
+        v.start_dictation(Default::default(), cx);
+        assert!(v.dot_dictation.is_none());
+        assert!(!v.desktop.voice().confirming());
+        assert!(v.desktop.voice_pump().sends.is_empty());
+    });
+}

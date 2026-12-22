@@ -148,3 +148,34 @@ fn status_block(status: &ShellStatus, cx: &App) -> Div {
                 .map(|(label, value)| row(label, value)),
         )
 }
+
+pub(super) fn gentle_dot(cx: &App) -> Div {
+    use super::super::layout::{Tone, note, setting, switch};
+    use crate::features::companion;
+    use language::text;
+    let Some(dot) = companion::preferences(cx) else {
+        return v_flex();
+    };
+    let mut page = section(IconName::Sparkles, text(cx, "dot.window"))
+        .child(div().pb_3().child(dot.modes))
+        .child(setting(text(cx, "dot.style"), None, dot.styles))
+        .child(setting(
+            text(cx, "dot.privacy"),
+            Some(text(cx, "dot.privacyHelp").into()),
+            switch("dot-privacy", dot.private, |on, _, cx| {
+                companion::presentation(*on, cx)
+            }),
+        ))
+        .child(setting(
+            text(cx, "dot.avatar"),
+            Some(text(cx, "dot.limits").into()),
+            dot.avatar,
+        ));
+    if dot.private {
+        page = page.child(note(Tone::Info, text(cx, "dot.hidden")));
+    }
+    if dot.failed {
+        page = page.child(note(Tone::Danger, text(cx, "dot.error")));
+    }
+    page
+}
