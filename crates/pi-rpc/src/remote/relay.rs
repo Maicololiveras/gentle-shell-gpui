@@ -380,6 +380,69 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "GENTLE_SHELL_GPUI_INSTANCE",
 ];
 
+/// One template for desktop installation and server launch validation.
+pub const DOT_EXTENSION: &str = include_str!("gentle-dot-persona.ts");
+
+/// The name [`DOT_EXTENSION`] is installed under. A desktop launch that lists
+/// it asks for its connectors to be guarded: Pi gets no MCP at all when the
+/// file is not a current one ([`current_dot_guard`]).
+pub const DOT_GUARD: &str = "gentle-dot-persona.ts";
+
+/// What [`DOT_EXTENSION`] notifies when an agent outlives the app that started
+/// it. The app shows its own translation; other clients show it as is.
+pub const DOT_RESTART: &str = "This agent outlived the app that started it, so its connectors are paused. Restart this agent to use them again. The conversation is kept.";
+
+/// Whether `path` is the desktop's connector guard, whatever its contents.
+pub fn is_dot_guard(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| name == DOT_GUARD)
+}
+
+/// Whether `path` holds this version's whole guard, filled in with an app and
+/// its process. A marker or version string would also match a partial file.
+pub fn current_dot_guard(path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    const LIMIT: u64 = 64 * 1024;
+
+    let mut source = String::new();
+    if !path.is_absolute()
+        || !path.is_file()
+        || !std::fs::File::open(path)
+            .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut source))
+            .is_ok_and(|bytes| bytes as u64 <= LIMIT)
+    {
+        return false;
+    }
+    let Some((before, rest)) = DOT_EXTENSION.split_once("__GENTLE_APP__") else {
+        return false;
+    };
+    let Some((between, after)) = rest.split_once("__GENTLE_PID__") else {
+        return false;
+    };
+    let Some((middle, after)) = after.split_once("__GENTLE_DOT__") else {
+        return false;
+    };
+    let Some(((app, owner), folder)) = source
+        .strip_prefix(before)
+        .and_then(|s| s.strip_suffix(after))
+        .and_then(|s| s.rsplit_once(middle))
+        .and_then(|(s, folder)| Some((s.rsplit_once(between)?, folder)))
+    else {
+        return false;
+    };
+    serde_json::from_str::<String>(app).is_ok_and(|app| std::path::Path::new(&app).is_absolute())
+        && serde_json::from_str::<u32>(owner).is_ok_and(|pid| pid != 0)
+        && dot_folder(path).is_some_and(|dot| {
+            serde_json::from_str::<String>(folder).is_ok_and(|f| std::path::Path::new(&f) == dot)
+        })
+}
+
+/// Where Desktop runs its dedicated Dot chat, next to the folder that holds
+/// the guard at `path`, whether or not that file exists.
+pub fn dot_folder(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    is_dot_guard(path).then_some(())?;
+    Some(path.parent()?.parent()?.join("dot-workspace"))
+}
+
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
 /// which this crate can't depend on: the app's tests check the two match).
 pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
