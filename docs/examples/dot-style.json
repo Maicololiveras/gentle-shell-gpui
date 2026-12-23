@@ -1,0 +1,10 @@
+{
+  "palette": {
+    "background": "#201923",
+    "foreground": "#fff4f8",
+    "accent": "#ff91ae"
+  },
+  "bubble": "circle",
+  "motion": "subtle",
+  "chat": "compact"
+}
