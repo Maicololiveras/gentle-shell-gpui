@@ -6,6 +6,8 @@
 
 mod assignments;
 mod daily;
+pub(crate) mod dot;
+mod dot_roster;
 mod new_bot;
 mod settings;
 
@@ -18,6 +20,7 @@ use gpui_kit::*;
 use crate::features::remote::{self, Machine};
 
 pub(crate) use assignments::{Doing, bot_doing, daily_on, doing, reason, startable, title};
+pub(crate) use dot_roster::{dot_manages, dot_roster_names, dot_roster_settings};
 pub(crate) use new_bot::{NewBotEvent, NewBotSheet};
 pub(crate) use settings::{BotSheet, BotSheetEvent};
 
