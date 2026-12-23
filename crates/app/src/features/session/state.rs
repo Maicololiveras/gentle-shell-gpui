@@ -1665,6 +1665,10 @@ pub(in crate::features::session) mod desktop {
             &self.voice
         }
 
+        pub(in crate::features::session) fn discard_dot_voice(&mut self) {
+            self.voice.discard_dot();
+        }
+
         /// The mic toggle: start, stop, or the install confirmation.
         pub(in crate::features::session) fn voice_toggle(&mut self) -> bool {
             self.voice.toggle()

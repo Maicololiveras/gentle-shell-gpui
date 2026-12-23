@@ -311,6 +311,31 @@ impl SessionView {
         self.in_window(cx, move |_, window, cx| window.push_notification(note, cx));
     }
 
+    /// The connector guard says this agent outlived the app that started it.
+    /// It speaks from the agent, which knows neither the interface's language
+    /// nor how the person restarts it here.
+    pub(super) fn connectors_paused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = language::text(cx, "dot.restart_agent");
+        let label = language::text(cx, "dot.restart_agent_action");
+        let tab = cx.entity().downgrade();
+        let note = Notification::error(message.clone()).action(move |_, _, cx| {
+            let tab = tab.clone();
+            Button::new("dot-restart-agent")
+                .primary()
+                .label(label.clone())
+                .debug_selector(|| "dot-restart-agent".into())
+                .on_click(cx.listener(move |note, _, window, cx| {
+                    let _ = tab.update(cx, |this, cx| this.reload(cx));
+                    note.dismiss(window, cx);
+                }))
+        });
+        window.push_notification(note, cx);
+        cx.emit(super::SessionEvent::Notice {
+            level: NoticeLevel::Error,
+            message,
+        });
+    }
+
     /// `/reload`: a fresh backend on the same conversation (picks up new
     /// extensions and settings); mid-turn it waits for the turn to end.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
@@ -420,6 +445,41 @@ impl SessionView {
         } else {
             self.restart_backend(window, cx);
         }
+    }
+
+    /// Unlike a requested restart, an automatic refresh must wait for
+    /// background work too. The workspace retries on its next tick.
+    pub(crate) fn refresh_dot_connectors(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.dot_local_ready()
+            || !self.backend_settled()
+            || self.reconnecting
+            || self.waking.is_some()
+            || self.listed_asleep(cx)
+            || self.backend.restart_pending
+            || self.backend.pending_prompt.is_some()
+            || self.stoppable()
+            || self.is_running_shell()
+            || self.live.stopping.is_some()
+            || self.dot_queued()
+            || self.needs_you()
+            || self.fork_pending
+            || self.usage.compacting
+            || self.voice_send_pending
+            || !self.desktop.voice().settled()
+            || self.job_tally().running > 0
+            || self.agents_tally().active > 0
+            || (self.session_file.is_none() && self.has_conversation())
+            || crate::features::backend::upgrading()
+            || crate::features::onboarding::setup_running(cx)
+        {
+            return false;
+        }
+        self.restart_backend(window, cx);
+        true
     }
 
     pub(super) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,6 +610,7 @@ impl SessionView {
         let runs_on = self.runs_on.clone();
         let served = self.served.clone();
         let attach = std::mem::take(&mut self.attach_served);
+        let mcp_generation = crate::features::settings::mcp_generation(cx);
         let title = cwd
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -658,6 +719,12 @@ impl SessionView {
                         }
                     };
                     let followed = this.update(cx, |this, cx| {
+                        if mcp_generation != 0
+                            && (!attach || served.as_ref() != Some(&id))
+                            && crate::features::workspace::is_dot_workspace(&this.cwd)
+                        {
+                            crate::features::settings::dot_agent_started(&id, mcp_generation, cx);
+                        }
                         this.served = Some(id.clone());
                         crate::features::remote::follow(
                             &crate::features::remote::SessionRef {

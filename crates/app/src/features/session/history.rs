@@ -410,6 +410,17 @@ fn same_row(old: &Item, new: &Item) -> bool {
 }
 
 impl SessionView {
+    /// Read the same tail that receives events, even while the main pane is
+    /// paging through an older projection. Reading it must not invalidate paging.
+    pub(crate) fn dot_items(&self) -> &[Item] {
+        &self
+            .history
+            .detached
+            .as_ref()
+            .unwrap_or(&self.transcript)
+            .items
+    }
+
     /// Shell rows belong to the same live tail as incoming agent events.
     /// Paging is suspended while a shell is active, so its index stays valid.
     pub(super) fn live_transcript(&mut self) -> &mut Transcript {

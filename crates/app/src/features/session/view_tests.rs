@@ -3,6 +3,24 @@
 //! send, driven by simulated clicks.
 
 mod conversation_only;
+#[cfg(windows)]
+mod dot_backend;
+
+#[cfg(windows)]
+pub(crate) fn consent_backend(
+    session: &Entity<SessionView>,
+    file: std::path::PathBuf,
+    cx: &mut VisualTestContext,
+) -> impl FnOnce(&mut VisualTestContext) -> Vec<Value> + use<> {
+    let incoming = dot_backend::start(session, cx);
+    session.update(cx, |view, _| {
+        view.session_file = Some(file);
+        view.backend.pending_session = None;
+        view.runs_on = Some(gentle_core::backend::Backend::Local);
+    });
+    let session = session.clone();
+    move |cx| dot_backend::finish(incoming, &session, cx)
+}
 mod remote_profiles;
 mod remote_resume;
 mod sleep;
@@ -123,6 +141,27 @@ fn warnings(cx: &mut VisualTestContext) -> usize {
 }
 
 impl SessionView {
+    #[cfg(windows)]
+    pub(crate) fn dot_test_served(
+        &mut self,
+        session: std::sync::Arc<pi_rpc::remote::RemoteSession>,
+        cx: &mut Context<Self>,
+    ) {
+        use super::state::{BackendStatus, Link};
+        self.follow_served(Some(session.session().into()));
+        self.runs_on = Some(gentle_core::backend::Backend::Local);
+        self.backend.status = BackendStatus::Ready(Link::Remote(session));
+        self.workspace_linked(cx);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn dot_test_snapshot(&mut self, event: pi_rpc::Incoming, cx: &mut Context<Self>) {
+        let pi_rpc::Incoming::Event(snapshot) = event else {
+            panic!("expected snapshot");
+        };
+        self.apply_snapshot(&snapshot, cx);
+    }
+
     /// Enable the composer without starting a process or connecting to a host.
     pub(crate) fn enable_test_composer(&mut self, cx: &mut Context<Self>) {
         use super::state::{BackendStatus, Link};
@@ -3040,6 +3079,65 @@ impl gpui_kit::Render for SizedSession {
 }
 
 #[gpui::test]
+fn dot_keeps_cost_beside_context_in_compact_chat(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, Empty};
+    if crate::features::workspace::isolate_test_homes(
+        "features::session::view_tests::dot_keeps_cost_beside_context_in_compact_chat",
+    ) {
+        return;
+    }
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let home = cx.add_window(|_, _| Empty);
+    let session = home
+        .update(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.usage.context_test_ready = true;
+                view.usage.context_stats_received = true;
+                view.usage.cost = 0.13;
+                view
+            })
+        })
+        .unwrap();
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        session.update(cx, |view, cx| view.detach_chat(window, cx));
+        SizedSession {
+            session,
+            width: 360.,
+        }
+    });
+    for scale in [0.8, 1., 1.5] {
+        let rem = gentle_core::fonts::DEFAULT_INTERFACE_SIZE * scale;
+        cx.update(|window, _| window.set_rem_size(gpui_kit::px(rem)));
+        root.update(cx, |root, cx| {
+            root.session.update(cx, |view, cx| {
+                view.pane_width.set(root.width);
+                cx.notify();
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let welcome = cx.debug_bounds("dot-welcome").expect("Dot branding");
+        assert!(f32::from(welcome.right()) <= 360., "scale {scale}");
+        let ring = cx.debug_bounds("context-ring").expect("context");
+        let cost = cx.debug_bounds("context-usage-chip").expect("cost");
+        assert!(f32::from(ring.left()) >= 0., "scale {scale}");
+        assert!(ring.left() < ring.right(), "scale {scale}");
+        assert!(cost.left() < cost.right(), "scale {scale}");
+        assert!(
+            ring.top() < cost.bottom() && cost.top() < ring.bottom(),
+            "scale {scale}"
+        );
+        assert!(ring.right() <= cost.left(), "scale {scale}");
+        assert!(f32::from(cost.right()) <= 360., "scale {scale}");
+    }
+}
+
+#[gpui::test]
 fn context_ring_fits_and_opens_in_every_style_and_narrow_pane(cx: &mut TestAppContext) {
     use gentle_core::input_style::InputStyle;
     use gpui_kit::AppContext as _;
@@ -3082,6 +3180,8 @@ fn context_ring_fits_and_opens_in_every_style_and_narrow_pane(cx: &mut TestAppCo
             if width == 700. {
                 let usage = cx.debug_bounds("context-usage-chip").expect("usage drawn");
                 assert!(ring.right() <= usage.left(), "{style:?}: ring beside usage");
+            } else {
+                assert!(!drawn(cx, "context-usage-chip"));
             }
             click(cx, "context-ring");
             assert!(drawn(cx, "context-auto-compaction"), "{style:?} at {width}");
@@ -9041,6 +9141,62 @@ fn an_extension_notify_toasts_and_lights_the_bell_only_when_it_failed(cx: &mut T
     );
 }
 
+/// The connector guard speaks from the agent, in English: the person reads it
+/// in the interface's language, as a toast and behind the bell.
+#[gpui::test]
+fn the_connector_guards_restart_notice_offers_the_restart(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    let expected = cx.update(|_, cx| {
+        crate::shared::language::use_for_test("es", cx);
+        crate::shared::language::text(cx, "dot.restart_agent")
+    });
+    assert_ne!(expected, pi_rpc::remote::relay::DOT_RESTART);
+    let told: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = told.clone();
+    let _bell = cx.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let super::SessionEvent::Notice { message, .. } = event {
+                seen.borrow_mut().push(message.clone());
+            }
+        })
+    });
+    let before = warnings(cx);
+    let notice = pi_rpc::Incoming::Ui(UiRequest {
+        id: "ui-1".into(),
+        timeout: None,
+        method: UiMethod::Notify {
+            message: pi_rpc::remote::relay::DOT_RESTART.into(),
+            notify_type: Some("error".into()),
+        },
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch([notice], window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(*told.borrow(), [expected]);
+    assert_eq!(warnings(cx), before + 1);
+
+    // Its button does what `/reload` does: mid-turn, once the turn ends.
+    view.update(cx, |view, _| {
+        view.transcript.running = true;
+        assert!(!view.backend.restart_pending);
+    });
+    // Let the toast finish sliding in.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    let button = cx
+        .debug_bounds("dot-restart-agent")
+        .expect("the restart button");
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.backend.restart_pending));
+}
+
 /// A plain click in the transcript (not a drag, not a link or button, no
 /// text selection) hands focus back to the composer, so typing after
 /// clicking the conversation keeps going where the person writes. Selecting
@@ -9293,4 +9449,348 @@ fn model_picker_keys_need_the_tab_focused(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| !view.live.model_picker),
         "its own Esc closes it"
     );
+}
+
+#[gpui::test]
+fn gentle_dot_confirmation_waits_for_the_served_snapshot(cx: &mut TestAppContext) {
+    use super::state::{BackendStatus, Link};
+    use pi_rpc::remote::{Connection, RemoteSession, Stream, relay};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    if crate::features::workspace::isolate_test_homes(
+        "features::session::view_tests::gentle_dot_confirmation_waits_for_the_served_snapshot",
+    ) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    for remote in [true, false] {
+        let (tab, window_cx) = cx.add_window_view(|window, cx| {
+            let cwd = std::env::temp_dir();
+            let mut view = if remote {
+                let at = crate::features::remote::SessionRef {
+                    machine: "fixture".into(),
+                    machine_name: "Fixture".into(),
+                    session: "7".into(),
+                    title: "Agent".into(),
+                };
+                SessionView::new_remote(cwd, at, window, cx)
+            } else {
+                SessionView::new_served(cwd, "7".into(), None, window, cx)
+            };
+            view.backend.started = true;
+            view
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (host, _) = listener.accept().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let connection =
+            Arc::new(Connection::plain(Stream::Tcp(client), "fixture".into()).unwrap());
+        let (session, items) = RemoteSession::new("7");
+        session.attach(connection.clone());
+        let snapshot = |id: &str| {
+            session.deliver(&relay::snapshot(
+                "7",
+                json!([]),
+                json!({"sessionId": id}),
+                vec![
+                    json!({"type":"extension_ui_request", "id":"q", "method":"confirm",
+                    "title":"Allow tool?", "message":"Read mail"}),
+                ],
+            ));
+        };
+        tab.update_in(window_cx, |view, window, cx| {
+            view.backend.status = BackendStatus::Ready(Link::Remote(session.clone()));
+            if !remote {
+                view.workspace_linked(cx);
+            }
+            snapshot("one");
+            view.handle_batch(
+                [items.try_recv().unwrap(), items.try_recv().unwrap()],
+                window,
+                cx,
+            );
+            assert!(view.needs_you());
+            let original = view.dot_target().unwrap();
+            if !remote {
+                session.lost();
+                assert!(view.dot_target().is_none());
+                session.attach(connection);
+                // The replacement reused the question id and text. Its snapshot and
+                // the reconnect event are both still queued behind the displayed dialog.
+                snapshot("two");
+                assert!(view.dot_draft_target().is_none());
+                view.dot_answer(&original, true, window, cx);
+                assert!(view.needs_you());
+                assert!(
+                    view.dot_target().is_none(),
+                    "old question on a new attachment"
+                );
+                view.handle_batch(std::iter::from_fn(|| items.try_recv().ok()), window, cx);
+                view.dot_answer(&original, true, window, cx);
+                assert!(view.needs_you());
+            }
+            let current = view.dot_target().unwrap();
+            view.dot_answer(&current, false, window, cx);
+            assert!(!view.needs_you());
+        });
+        let answer = serde_json::Deserializer::from_reader(std::io::BufReader::new(host))
+            .into_iter::<Value>()
+            .map(Result::unwrap)
+            .find(|message| message["type"] == "answer")
+            .unwrap();
+        assert_eq!(
+            answer,
+            relay::answer_to("7", "q", &pi_rpc::UiAnswer::Confirmed(false))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_stop_rejects_a_stale_confirmation_and_duplicate(cx: &mut TestAppContext) {
+    let (view, cx) = running_tab_with_escape(cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let (since, epoch) = view.dot_turn().unwrap();
+        view.stop_dot_turn((since, epoch + 1), cx);
+        assert!(view.live.stopping.is_none());
+        view.stop_dot_turn((since, epoch), cx);
+        view.stop_dot_turn((since, epoch), cx);
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "abort"));
+    backend.settle(&view, cx, |_| true);
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| command["type"] == "abort")
+            .count(),
+        1
+    );
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "draft");
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |view, cx| {
+        let target = view.dot_target().unwrap();
+        for invalid in [
+            " ",
+            " !echo",
+            "/settings",
+            "two\n !echo",
+            "two\r\n  /settings",
+            "two\rlines",
+            "two\0lines",
+            &"a".repeat(2049),
+            &"é".repeat(1025),
+        ] {
+            assert!(!view.dot_send(&target, invalid, None, cx));
+        }
+        view.transcript.running = true;
+        assert!(!view.dot_send(&target, "busy", None, cx));
+        view.transcript.running = false;
+        view.conversation += 1;
+        assert!(!view.dot_send(&target, "stale", None, cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.apply_state(
+            &json!({"model":{"provider":"test-connector","id":"simulated"},"thinkingLevel":"high"}),
+        );
+        let previous = view.dot_target().unwrap();
+        view.set_session_profile(Some("other".into()), cx);
+        assert!(!view.dot_send(&previous, "changed profile", None, cx));
+        view.set_session_profile(Some("fixture".into()), cx);
+        view.models.thinking = "low".into();
+        assert!(!view.dot_send(&previous, "changed thinking", None, cx));
+        view.models.thinking = "high".into();
+        view.models.current.as_mut().unwrap().provider = "other".into();
+        assert!(!view.dot_send(&previous, "changed provider", None, cx));
+        view.models.current.as_mut().unwrap().provider = "test-connector".into();
+        assert!(!view.dot_voice());
+        view.activity.queue = gentle_core::message_queue::parse(&json!({"steering":["queued"]}));
+        assert!(!view.dot_send(&previous, "queued", None, cx));
+        view.activity.queue.clear();
+        assert!(view.dot_matches(&previous));
+        let target = view.dot_target().unwrap();
+        assert!(view.dot_send(&target, "hello", None, cx));
+        assert!(!view.dot_send(&target, "duplicate", None, cx));
+        assert_eq!(view.session_profile(), Some("fixture"));
+        assert_eq!(view.models.current.as_ref().unwrap().id, "simulated");
+        assert_eq!(view.models.thinking, "high");
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[gpui::test]
+fn gentle_dot_multiline_draft_survives_busy_and_queue_without_auto_sending(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "main draft");
+    #[cfg(unix)]
+    let backend = Backend::start(&view, cx);
+    #[cfg(windows)]
+    let backend = dot_backend::start(&view, cx);
+    let message = format!("first\n\n  {}", "x".repeat(2039));
+    view.update(cx, |view, cx| {
+        view.transcript.running = true;
+        let draft = view.dot_draft_target().unwrap();
+        assert!(!view.dot_send(&draft, &message, None, cx));
+        view.transcript.running = false;
+        view.activity.queue = gentle_core::message_queue::parse(&json!({"steering":["queued"]}));
+        assert!(view.dot_draft_matches(&draft));
+        assert!(!view.dot_send(&draft, &message, None, cx));
+        view.activity.queue.clear();
+        assert!(view.dot_send(&draft, &message, None, cx));
+    });
+    #[cfg(unix)]
+    let commands = {
+        backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+        let commands = read_commands(&backend);
+        backend.stop(&view, cx);
+        commands
+    };
+    #[cfg(windows)]
+    let commands = dot_backend::finish(backend, &view, cx);
+    assert!(!commands.iter().any(|c| c["type"] == "steer"));
+    let mut prompts = commands.iter().filter(|c| c["type"] == "prompt");
+    assert_eq!(prompts.next().unwrap()["message"], message);
+    assert!(prompts.next().is_none());
+    assert_eq!(composer_text(&view, cx), "main draft");
+}
+
+#[gpui::test]
+fn gentle_dot_shows_only_conversation_text_and_blocks_failed_prompts(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| {
+        view.transcript.items.push(Item::User {
+            text: "hello".into(),
+            images: vec![],
+        });
+        view.transcript.items.push(Item::Assistant {
+            blocks: vec![
+                Block::Thinking("hidden".into()),
+                Block::Text("world".into()),
+                Block::ToolCall,
+            ],
+            streaming: false,
+            error: None,
+        });
+        assert_eq!(
+            view.dot_messages(),
+            vec![(false, "world".into()), (true, "hello".into())]
+        );
+        view.transcript
+            .notice(NoticeLevel::Error, "simulated connector revoked".into());
+        assert!(view.dot_error());
+        assert!(view.dot_target().is_none());
+    });
+}
+
+#[gpui::test]
+fn gentle_dot_reads_live_updates_and_blocks_failed_prompts(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, _| {
+        for i in 0..80 {
+            view.live_transcript().apply(&json!({
+                "type":"message_start", "message":{"role":"user","content":format!("prompt {i}")}
+            }));
+        }
+        view.live_transcript().apply(&json!({
+            "type":"message_start", "message":{"role":"assistant","content":[]}
+        }));
+        for delta in ["hello", " world"] {
+            view.live_transcript().apply(&json!({
+                "type":"message_update",
+                "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":delta}
+            }));
+            let items = view.dot_items();
+            assert_eq!(items.len(), 81);
+            for (i, item) in items[..80].iter().enumerate() {
+                assert!(matches!(item, Item::User { text, .. } if text == &format!("prompt {i}")));
+            }
+            assert!(
+                matches!(&items[80], Item::Assistant { blocks, streaming: true, .. }
+                if matches!(&blocks[..], [Block::Text(s)] if s.ends_with(delta)))
+            );
+        }
+        view.transcript
+            .notice(NoticeLevel::Error, "simulated connector revoked".into());
+        assert!(view.dot_error());
+        assert!(view.dot_target().is_none());
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_checks_the_selected_file_and_destination(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "independent");
+    let backend = Backend::start(&view, cx);
+    let path = backend.dir.join("compact.txt");
+    std::fs::write(&path, "fixture").unwrap();
+    view.update(cx, |v, cx| {
+        assert!(v.dot_loader().unwrap()(backend.dir.clone()).is_none());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        assert!(attachment.check().unwrap()());
+        std::fs::write(&path, "changed size").unwrap();
+        assert!(!attachment.check().unwrap()());
+        let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
+        let target = v.dot_target().unwrap();
+        v.conversation += 1;
+        assert!(!v.dot_send(&target, "check", Some(&attachment), cx));
+        let target = v.dot_target().unwrap();
+        assert!(v.dot_send(&target, "check", Some(&attachment), cx));
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|kind| kind == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    let sent: Vec<_> = commands.iter().filter(|c| c["type"] == "prompt").collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["message"].as_str().unwrap().contains("compact.txt"));
+    assert_eq!(composer_text(&view, cx), "independent");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gentle_dot_cancellation_is_bound_to_a_live_job_and_capability(cx: &mut TestAppContext) {
+    let (view, cx) = open(&["cancel_job"], cx);
+    let backend = Backend::start(&view, cx);
+    view.update(cx, |v, cx| {
+        let tasks = v.dot_tasks();
+        let job = tasks.iter().find(|t| t.id == "job-1").unwrap();
+        let helper = tasks.iter().find(|t| t.id == "agent-1").unwrap();
+        assert!(job.cancellable);
+        assert!(!helper.cancellable);
+        let mut stale = job.clone();
+        stale.started = Some(2);
+        v.dot_cancel_task(&stale, cx);
+        v.dot_cancel_task(helper, cx);
+        assert!(v.desktop.session().pending().is_none());
+        v.dot_cancel_task(job, cx);
+        assert_eq!(
+            v.desktop.session().pending().unwrap().1.as_str(),
+            "cancel_job"
+        );
+    });
+    backend.settle(&view, cx, |read| read.iter().any(|k| k == "prompt"));
+    let commands = read_commands(&backend);
+    backend.stop(&view, cx);
+    assert_eq!(commands.iter().filter(|c| c["type"] == "prompt").count(), 1);
+    assert!(!commands.iter().any(|c| c["type"] == "abort"));
 }

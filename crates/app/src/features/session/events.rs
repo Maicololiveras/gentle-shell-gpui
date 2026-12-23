@@ -350,6 +350,10 @@ impl SessionView {
                 notify_type,
             } => {
                 let level = notice_level(notify_type.as_deref());
+                if message == pi_rpc::remote::relay::DOT_RESTART {
+                    self.connectors_paused(window, cx);
+                    return;
+                }
                 match notify_target(&message, self.desktop.design_events_ready()) {
                     Some(NotifyTarget::Canvas(canvas)) => {
                         cx.emit(SessionEvent::DesignCanvas(canvas))
@@ -721,7 +725,15 @@ impl SessionView {
 
     /// Initialize even off screen, but only move the keyboard within this
     /// session. Explicitly revealing the pane focuses the same target later.
-    fn prepare_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn prepare_dialog(&mut self, window: &mut Window, cx: &mut App) {
+        // The workspace still drains RPC when the editor is in another window.
+        let host = self.window_handle;
+        if host.window_id() != window.window_handle().window_id() {
+            let _ = host.update(cx, |_, window, cx| {
+                self.prepare_dialog(window, cx);
+            });
+            return;
+        }
         let field = match self.extension.dialogs.front().map(|d| &d.method) {
             Some(UiMethod::Input { placeholder, .. }) => Some((None, placeholder.clone())),
             Some(UiMethod::Editor { prefill, .. }) => Some((prefill.clone(), None)),
@@ -914,12 +926,12 @@ impl SessionView {
     }
 
     /// Listen to generative UI surfaces created since the last frame.
-    pub(super) fn watch_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_surfaces(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         for surface in self.genui.take_fresh() {
             let subscription = match &surface {
-                Surface::Diagram(view) => Self::watch_surface(view, surface.clone(), window, cx),
-                Surface::Panel(view) => Self::watch_surface(view, surface.clone(), window, cx),
-                Surface::Html(view) => Self::watch_surface(view, surface.clone(), window, cx),
+                Surface::Diagram(view) => Self::watch_surface(view, surface.clone(), cx),
+                Surface::Panel(view) => Self::watch_surface(view, surface.clone(), cx),
+                Surface::Html(view) => Self::watch_surface(view, surface.clone(), cx),
             };
             self.genui.keep(surface.entity_id(), subscription);
         }
@@ -928,11 +940,21 @@ impl SessionView {
     fn watch_surface<V: EventEmitter<DiagramEvent>>(
         view: &Entity<V>,
         surface: Surface,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Subscription {
-        cx.subscribe_in(view, window, move |this, _, event, window, cx| {
-            this.on_surface_event(&surface, event, window, cx)
+        // A surface outlives the window that first drew it. Keep one listener
+        // and resolve the editor's host synchronously for each action.
+        let session = cx.weak_entity();
+        App::subscribe(cx, view, move |_, event: &DiagramEvent, cx| {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let handle = session.read(cx).window_handle;
+            let _ = handle.update(cx, |_, window, cx| {
+                session.update(cx, |this, cx| {
+                    this.on_surface_event(&surface, event, window, cx)
+                });
+            });
         })
     }
 

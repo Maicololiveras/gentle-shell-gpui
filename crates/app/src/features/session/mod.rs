@@ -21,6 +21,7 @@ mod agents_dock;
 mod attachments;
 pub(crate) mod builtins;
 pub mod chat_width;
+mod detach;
 mod events;
 mod fork;
 mod history;
@@ -34,7 +35,9 @@ pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
 #[cfg(test)]
 impl Global for InertTestBackend {}
 
+mod dot;
 mod reads;
+pub(crate) use dot::{DotAttachment, DotChat, DotDictation, DotTarget, DotTask};
 mod rpc;
 mod sleep;
 mod state;
@@ -46,6 +49,8 @@ mod voice;
 pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
 mod view_tests;
+#[cfg(all(test, windows))]
+pub(crate) use view_tests::consent_backend;
 
 pub use agents::{AgentsPanel, AgentsTab};
 pub(crate) use fork::{ForkEvent, ForkView};
@@ -235,6 +240,8 @@ pub struct SessionView {
     /// A Workspace agent on this machine's server starts with the state
     /// and conversation in its first attachment snapshot.
     awaiting_workspace_snapshot: bool,
+    /// Attachment whose snapshot supplied the displayed workspace state.
+    workspace_attachment: Option<u64>,
     /// The session of this machine's server the tab's agent runs in, once
     /// it does: a restart starts it again there, under the same id.
     served: Option<String>,
@@ -265,6 +272,7 @@ pub struct SessionView {
     /// A send while recording cut the transcription: its final text is
     /// committed over the provisional region and auto-submitted once.
     voice_send_pending: bool,
+    dot_dictation: Option<std::rc::Rc<DotDictation>>,
     /// Voice is writing the composer right now: its own Change events must
     /// not detach the provisional region.
     voice_writing: bool,
@@ -385,6 +393,8 @@ pub struct SessionView {
     capture_seq: u64,
     /// This tab's window, for work that finishes outside a window update.
     window_handle: AnyWindowHandle,
+    detached: Option<Subscription>,
+    editor_subscriptions: Vec<Subscription>,
     /// The local UTC offset in seconds, read once per tab: the plan-limits
     /// chip's reset clock uses it (never a `date` call per frame).
     local_offset: std::cell::OnceCell<i64>,
@@ -456,51 +466,6 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         crate::features::diagnostics::watch_tab(weak.clone());
         let subscriptions = vec![
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                    InputEvent::Change => {
-                        // Measured before `sync_tokens`: its renumbering is
-                        // the app's rewrite, not typing.
-                        let edited_len = this.composer.read(cx).value().len();
-                        this.sync_tokens(window, cx);
-                        this.voice_provisional_check(cx);
-                        this.blow_kiss(edited_len, cx);
-                        cx.notify();
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {
-                        this.composer_focused = matches!(event, InputEvent::Focus);
-                        if this.composer_focused {
-                            this.start_composer_pulse(cx);
-                        }
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &dialog_input,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter {
-                        secondary,
-                        shift: false,
-                    } = event
-                    {
-                        let submits = match this.extension.dialogs.front().map(|d| &d.method) {
-                            Some(UiMethod::Input { .. }) => true,
-                            Some(UiMethod::Editor { .. }) => *secondary,
-                            _ => false,
-                        };
-                        if submits {
-                            let value = this.dialog_input.read(cx).value().to_string();
-                            this.answer_dialog(UiAnswer::Value(value), window, cx);
-                        }
-                    }
-                },
-            ),
             cx.subscribe(&history_search, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.live.history_cursor = 0;
@@ -524,6 +489,9 @@ impl SessionView {
             cx.intercept_keystrokes(move |event, window, cx| {
                 let consumed = weak
                     .update(cx, |this, cx| {
+                        if this.window_handle.window_id() != window.window_handle().window_id() {
+                            return false;
+                        }
                         this.escape_key(&event.keystroke, cx);
                         let edited = this.composer_edit_key(&event.keystroke, window, cx);
                         let interrupted = this.interrupt_key(&event.keystroke, edited, window, cx);
@@ -557,11 +525,6 @@ impl SessionView {
             todo_style::follow(cx),
             // Thinking shown or hidden (the effort card): every tab follows.
             thinking_view::follow(cx),
-            // A language chosen later: the composer and the two pickers keep
-            // the prompt they were made with until they are given the new one.
-            cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
-                this.refresh_placeholders(window, cx)
-            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -594,6 +557,7 @@ impl SessionView {
             wake_attempt: 0,
             wake_asked: false,
             awaiting_workspace_snapshot: false,
+            workspace_attachment: None,
             served: None,
             attach_served: false,
             served_file: None,
@@ -604,6 +568,7 @@ impl SessionView {
             composer_focused: false,
             voice_provisional: None,
             voice_send_pending: false,
+            dot_dictation: None,
             voice_writing: false,
             composer_pulse: None,
             kisses: Vec::new(),
@@ -665,9 +630,12 @@ impl SessionView {
             capture: None,
             capture_seq: 0,
             window_handle: window.window_handle(),
+            detached: None,
+            editor_subscriptions: Vec::new(),
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),
         };
+        this.bind_editor(window, cx);
         if start_now {
             this.ensure_started(window, cx);
         }
@@ -1250,8 +1218,11 @@ impl SessionView {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
+            // A queued callback may outlive the window it was requested in.
+            let Ok(handle) = this.update(cx, |this, _| this.window_handle) else {
+                return;
+            };
             let _ = cx.update_window(handle, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| f(this, window, cx));
             });

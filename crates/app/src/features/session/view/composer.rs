@@ -21,7 +21,7 @@ use gpui_kit::*;
 use super::activity::{ChipPopoverOptions, chip_popover};
 use super::dialogs::checkbox_box;
 use super::session_details::{DetailsText, context_metrics, render_session_details};
-use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
+use super::{COMPOSER_MAX, FileStrip, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
@@ -633,6 +633,8 @@ impl SessionView {
     /// strip the pane draws along its bottom edge, edge to edge.
     pub(super) fn render_composer(
         &self,
+        style: InputStyle,
+        narrow: bool,
         rem_size: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -642,7 +644,6 @@ impl SessionView {
             && self.files.is_empty();
         let busy = self.busy();
         let ready = self.backend.is_ready();
-        let style = crate::features::session::input_style::style(cx);
         let stop_now = self.stoppable() && empty;
         let send_tip: SharedString = if busy {
             language::text(cx, "session.composer.steer").into()
@@ -674,7 +675,6 @@ impl SessionView {
         };
 
         let width = self.pane_width.get();
-        let narrow = width < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
         // The activity line folds every extension status (and the legacy
         // limit chips) into one chip below `TINY`.
         let collapse = width < f32::from(rems(TINY / 16.).to_pixels(rem_size));
@@ -726,9 +726,8 @@ impl SessionView {
                 |this, chip| this.child(div().flex_shrink_0().child(chip)),
             );
 
-        // What the session spent, quiet beside the send; a narrow pane
-        // leaves it out.
-        let usage = (!narrow)
+        // Dot keeps the cost beside the context ring even in a narrow pane.
+        let usage = (!narrow || self.detached_window().is_some())
             .then(|| self.render_usage_chip(cx))
             .flatten()
             .map(|chip| {

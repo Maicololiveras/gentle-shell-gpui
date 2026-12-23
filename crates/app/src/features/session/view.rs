@@ -1112,22 +1112,27 @@ impl SessionView {
             .items_center()
             .gap_1()
             .pt(rems(80. / 16.))
-            .child(crate::shared::banner::banner(
-                self.banner,
-                scale,
-                self.banner_reveal,
-            ))
-            .child(
-                div()
-                    .font_family(ui::mono())
-                    .text_size(ui::code_rems(12.))
-                    .text_color(ui::faint())
-                    .child(if version.is_empty() {
-                        String::new()
-                    } else {
-                        format!("v{version}")
-                    }),
-            )
+            .map(|hero| {
+                if self.detached_window().is_some() {
+                    return hero.child(crate::features::companion::welcome(cx));
+                }
+                hero.child(crate::shared::banner::banner(
+                    self.banner,
+                    scale,
+                    self.banner_reveal,
+                ))
+                .child(
+                    div()
+                        .font_family(ui::mono())
+                        .text_size(ui::code_rems(12.))
+                        .text_color(ui::faint())
+                        .child(if version.is_empty() {
+                            String::new()
+                        } else {
+                            format!("v{version}")
+                        }),
+                )
+            })
             .when(needs_sign_in, |this| {
                 this.child(ui::appear(
                     "hero-sign-in-card",
@@ -2993,10 +2998,15 @@ impl Render for SessionView {
                 ),
             })
             .map(|main| {
-                let (composer, strip) = self.render_composer(rem_size, window, cx);
+                let style = if narrow && self.detached_window().is_some() {
+                    InputStyle::Pill
+                } else {
+                    super::input_style::style(cx)
+                };
+                let (composer, strip) = self.render_composer(style, narrow, rem_size, window, cx);
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
-                let dock = super::input_style::style(cx) == InputStyle::Bar;
+                let dock = style == InputStyle::Bar;
                 main.child(
                     h_flex()
                         .w_full()
