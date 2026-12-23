@@ -27,6 +27,8 @@ pub mod diagnostics;
 pub mod digits;
 pub mod display_server;
 pub mod docs;
+pub mod dot_layout;
+pub mod dot_permissions;
 pub mod double_interrupt;
 pub mod engram;
 pub mod engram_port;
