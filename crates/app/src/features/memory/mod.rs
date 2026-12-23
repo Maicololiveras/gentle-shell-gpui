@@ -11,6 +11,11 @@
 mod client;
 mod view;
 
+// Dot's explicit note share is separate from the read-only browser and relay.
+pub(crate) use client::dot_note;
+
+pub(crate) const DOT_PROJECT: &str = "gentle-dot";
+
 use gentle_core::engram::{MemoryTarget, Observation, ProjectSummary, RECENT_PAGE};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -50,6 +55,7 @@ enum MemoryScope {
 pub struct MemoryView {
     /// The folder whose project it reads, and so whose machine's Engram.
     folder: Folder,
+    dot: bool,
     docked: bool,
     project: Option<String>,
     scope: MemoryScope,
@@ -100,6 +106,7 @@ impl MemoryView {
     pub fn new(
         folder: Folder,
         target: MemoryTarget,
+        dot: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -117,6 +124,7 @@ impl MemoryView {
             });
         let mut this = Self {
             folder,
+            dot,
             docked: false,
             project: target.project,
             scope: MemoryScope::ThisProject,
@@ -146,8 +154,13 @@ impl MemoryView {
     }
 
     /// Reuse the same memory model in the narrow workspace sidebar.
-    pub fn new_docked(folder: Folder, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(folder, MemoryTarget::default(), window, cx);
+    pub fn new_docked(
+        folder: Folder,
+        dot: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(folder, MemoryTarget::default(), dot, window, cx);
         view.docked = true;
         view
     }
@@ -161,10 +174,13 @@ impl MemoryView {
     /// Read for `folder` from now on (docked, the focused tab's), from the
     /// start: its project is found again, and its machine's projects listed
     /// again (a project picked there is let go).
-    pub fn read_for(&mut self, folder: Folder, cx: &mut Context<Self>) {
-        if self.folder == folder {
+    pub fn read_for(&mut self, folder: Folder, dot_workspace: bool, cx: &mut Context<Self>) {
+        // A remote tab can explicitly pick this computer and vice versa.
+        let dot = dot_workspace && !folder.is_remote();
+        if self.folder == folder && self.dot == dot && !(dot && self.unavailable.is_some()) {
             return;
         }
+        self.dot = dot;
         if std::mem::take(&mut self.all_for_machine) && self.scope == MemoryScope::AllProjects {
             self.scope = MemoryScope::ThisProject;
         }
@@ -176,9 +192,10 @@ impl MemoryView {
     /// project would have none. Reading for a folder again goes back to
     /// This project.
     pub fn read_anywhere(&mut self, folder: Folder, cx: &mut Context<Self>) {
-        if self.folder == folder {
+        if self.folder == folder && !self.dot {
             return;
         }
+        self.dot = false;
         if self.scope != MemoryScope::AllProjects {
             self.scope = MemoryScope::AllProjects;
             self.all_for_machine = true;
@@ -226,6 +243,11 @@ impl MemoryView {
     /// Show `reason` instead of the memories, or them again with `None`.
     pub fn set_unavailable(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
         if self.unavailable != reason {
+            if self.dot && reason.is_some() {
+                // No destination replaces this load. Re-read on return, even for the same folder.
+                self._load = Task::ready(());
+                self.loading = false;
+            }
             self.unavailable = reason;
             cx.notify();
         }
@@ -247,7 +269,7 @@ impl MemoryView {
 
     /// Show `scope`'s memories, from the start.
     fn choose(&mut self, scope: MemoryScope, cx: &mut Context<Self>) {
-        if self.scope != scope {
+        if !self.dot && self.scope != scope {
             self.all_for_machine = false;
             self.scope = scope;
             self.reload(cx);
@@ -278,7 +300,15 @@ impl MemoryView {
 
     /// The project list and the memories, both read again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load_projects(cx);
+        if self.dot {
+            // Cancel the previous dock's project discovery and never widen this scope.
+            self._projects = Task::ready(());
+            self.scope = MemoryScope::ThisProject;
+            self.project = Some(DOT_PROJECT.into());
+            self.focus = None;
+        } else {
+            self.load_projects(cx);
+        }
         self.reload(cx);
     }
 
@@ -331,6 +361,7 @@ impl MemoryView {
     /// `kept`: the memory on top from outside the pages, kept as is.
     fn load(&mut self, kept: Option<Observation>, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
+        let dot = self.dot;
         let known = self.project.clone();
         let scope = self.scope.clone();
         let query = self.listed.clone();
@@ -387,6 +418,10 @@ impl MemoryView {
                     // The memory the screen opened on shows even when the
                     // pages loaded don't hold it.
                     let page = page.map(|(mut items, more)| {
+                        if dot {
+                            items.retain(|o| o.project.as_deref() == Some(DOT_PROJECT));
+                            return (items, more, None);
+                        }
                         let missing = |id: i64| !items.iter().any(|o| o.id == id);
                         let extra = match kept {
                             Some(observation) => missing(observation.id).then_some(observation),

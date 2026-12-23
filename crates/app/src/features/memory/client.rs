@@ -58,23 +58,33 @@ fn stopped(error: &ureq::Error) -> bool {
         if io.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
-/// This computer's Engram's status and JSON body for `read` (`None` when
-/// the body isn't JSON): straight there, never through a proxy the
-/// environment names, which would get the token.
-fn here(read: &EngramRead, words: &Words) -> Result<(u16, Option<Value>), String> {
-    let agent: ureq::Agent = crate::shared::http::config()
+pub(crate) mod dot_note;
+
+fn local_agent(timeout: Duration) -> ureq::Agent {
+    crate::shared::http::config()
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(8)))
+        .timeout_global(Some(timeout))
         .build()
-        .into();
-    let mut request = agent.get(format!("{}{}", base_url(), read.path()));
+        .into()
+}
+
+fn authorize<B>(mut request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
     if let Ok(token) = std::env::var("ENGRAM_HTTP_TOKEN")
         && !token.is_empty()
     {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
+    request
+}
+
+/// This computer's Engram's status and JSON body for `read` (`None` when
+/// the body isn't JSON): straight there, never through a proxy the
+/// environment names, which would get the token.
+fn here(read: &EngramRead, words: &Words) -> Result<(u16, Option<Value>), String> {
+    let agent = local_agent(Duration::from_secs(8));
+    let request = authorize(agent.get(format!("{}{}", base_url(), read.path())));
     let mut response = request.call().map_err(|error| {
         // A stopped Engram is one thing; a request that never got an answer
         // is another, and says what went wrong instead of blaming the server.

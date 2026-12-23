@@ -46,7 +46,9 @@ impl MemoryView {
     /// other machine reads its Engram, or for the screen.
     pub(crate) fn machine_choices(&self, cx: &App) -> Vec<(Option<String>, String, bool)> {
         let machines = crate::features::remote::engram_machines(cx);
-        if !self.docked || machines.is_empty() {
+        // A local pick on a remote tab locks the project, not the way back.
+        let local_dot = self.dot && self.pick.is_none() && self.unavailable.is_none();
+        if local_dot || !self.docked || machines.is_empty() {
             return Vec::new();
         }
         let shown = self.unavailable.is_none();
@@ -473,6 +475,9 @@ impl Render for MemoryView {
                             .truncate()
                             .text_xs()
                             .text_color(ui::muted())
+                            .when(self.dot, |d| {
+                                d.debug_selector(|| "memory-gentle-dot".into())
+                            })
                             .child(self.header(cx)),
                     )
                     // Here rather than on the scope's row, which has no
@@ -519,7 +524,7 @@ impl Render for MemoryView {
                             .flex_none()
                             .gap_2()
                             .justify_between()
-                            .child({
+                            .children((!self.dot).then(|| {
                                 let scope = vec![
                                     language::text(cx, "memory.scope.this_project"),
                                     language::text(cx, "memory.scope.all_projects"),
@@ -547,7 +552,7 @@ impl Render for MemoryView {
                                     }),
                                 )
                                 .debug_selector(|| "memory-scope".into())
-                            })
+                            }))
                             .child(
                                 ActionButton::new("memory-refresh")
                                     .debug_selector(|| "memory-refresh".into())
@@ -620,9 +625,9 @@ mod tests {
             let memory = cx.new(|cx| {
                 let cwd = crate::features::backend::Folder::here(std::env::temp_dir());
                 let mut view = if docked {
-                    MemoryView::new_docked(cwd, window, cx)
+                    MemoryView::new_docked(cwd, false, window, cx)
                 } else {
-                    MemoryView::new(cwd, MemoryTarget::default(), window, cx)
+                    MemoryView::new(cwd, MemoryTarget::default(), false, window, cx)
                 };
                 view.without_engram();
                 view.items = (1..=40).map(observation).collect();
@@ -728,13 +733,78 @@ mod tests {
         (crate::features::remote::Runner::over("studio", ours), reads)
     }
 
+    impl MemoryView {
+        pub(crate) fn test_header(&self, cx: &gpui_kit::App) -> String {
+            self.header(cx)
+        }
+
+        /// Exercise the scope chosen by the workspace. Replace only the read transport
+        /// after cancelling the local loads, never the project or the selected scope.
+        pub(crate) fn check_dot_reads(memory: &Entity<Self>, cx: &mut VisualTestContext) {
+            use crate::features::backend::Folder;
+            use serde_json::json;
+
+            let (missing, reads) =
+                machine(|_| Ok(json!({"status": 404, "body": {"error": "project not found"}})));
+            memory.update(cx, |view, cx| {
+                view.folder = Folder::on(missing, "/dot-workspace");
+                view.refresh(cx);
+            });
+            until(cx, memory, |_| true);
+            let recent = json!({"kind": "recent", "project": "gentle-dot", "limit": 61});
+            assert_eq!(
+                reads.try_iter().collect::<Vec<_>>(),
+                std::slice::from_ref(&recent)
+            );
+            memory.read_with(cx, |view, cx| {
+                assert_eq!(view.header(cx), "Engram · gentle-dot");
+                assert!(view.error.is_none());
+                assert!(view.items.is_empty());
+            });
+
+            let (mixed, reads) = machine(|_| {
+                Ok(json!({"status": 200, "body": [
+                    {"id": 1, "project": "other", "title": "one", "type": "decision"},
+                    {"id": 2, "project": "gentle-dot", "title": "two", "type": "decision"},
+                    {"id": 3, "title": "three", "type": "decision"}
+                ]}))
+            });
+            memory.update(cx, |view, cx| {
+                view.folder = Folder::on(mixed, "/dot-workspace");
+                view.refresh(cx);
+            });
+            for query in ["", "test"] {
+                if !query.is_empty() {
+                    memory.update_in(cx, |view, window, cx| {
+                        view.query
+                            .update(cx, |input, cx| input.set_value(query, window, cx));
+                        view.reload(cx);
+                    });
+                }
+                until(cx, memory, |_| true);
+                memory.read_with(cx, |view, _| {
+                    assert_eq!(view.items.iter().map(|o| o.id).collect::<Vec<_>>(), [2]);
+                    assert_eq!(view.selected, Some(2));
+                });
+            }
+            assert_eq!(
+                reads.try_iter().collect::<Vec<_>>(),
+                [
+                    recent,
+                    json!({"kind": "search", "project": "gentle-dot", "q": "test", "limit": 40}),
+                ]
+            );
+        }
+    }
+
     /// The screen reading `folder`, once its first load ended.
     fn loaded(
         cx: &mut TestAppContext,
         folder: crate::features::backend::Folder,
     ) -> (Entity<MemoryView>, &mut VisualTestContext) {
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let memory = cx.new(|cx| MemoryView::new(folder, MemoryTarget::default(), window, cx));
+            let memory =
+                cx.new(|cx| MemoryView::new(folder, MemoryTarget::default(), false, window, cx));
             Host(memory, px(1000.))
         });
         let memory = host.read_with(cx, |host, _| host.0.clone());
@@ -746,6 +816,52 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         (memory, cx)
+    }
+
+    // The in-process relay records the same Engram reads as the local client.
+    #[gpui_kit::test]
+    fn dot_workspace_recent_and_search_never_fall_back(cx: &mut TestAppContext) {
+        init(cx);
+        let (runner, reads) = machine(|read| {
+            Ok(if read["kind"] == "recent" {
+                serde_json::json!({"status": 404, "body": {"error": "project not found"}})
+            } else {
+                serde_json::json!({"status": 200, "body": [
+                    {"id": 1, "project": "other", "title": "one", "type": "decision"},
+                    {"id": 2, "project": "gentle-dot", "title": "two", "type": "decision"},
+                    {"id": 3, "title": "three", "type": "decision"}
+                ]})
+            })
+        });
+        let folder = crate::features::backend::Folder::on(runner, "/dot-workspace");
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let memory = cx.new(|cx| MemoryView::new_docked(folder, true, window, cx));
+            Host(memory, px(320.))
+        });
+        let memory = host.read_with(cx, |host, _| host.0.clone());
+        until(cx, &memory, |view| !view.loading);
+        memory.read_with(cx, |view, cx| {
+            assert_eq!(view.header(cx), "Engram · gentle-dot");
+            assert!(view.items.is_empty());
+        });
+        cx.update(|window, cx| {
+            memory.update(cx, |view, cx| {
+                view.query
+                    .update(cx, |query, cx| query.set_value("test", window, cx));
+                view.reload(cx);
+            })
+        });
+        until(cx, &memory, |view| !view.loading);
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.items.iter().map(|o| o.id).collect::<Vec<_>>(), [2]);
+        });
+        assert_eq!(
+            reads.try_iter().collect::<Vec<_>>(),
+            [
+                serde_json::json!({"kind": "recent", "project": "gentle-dot", "limit": 61}),
+                serde_json::json!({"kind": "search", "project": "gentle-dot", "q": "test", "limit": 40}),
+            ]
+        );
     }
 
     /// Another machine's folder: Memory reads that machine's Engram through
@@ -805,7 +921,7 @@ mod tests {
             observation: Some(9),
         };
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let memory = cx.new(|cx| MemoryView::new(folder, target, window, cx));
+            let memory = cx.new(|cx| MemoryView::new(folder, target, false, window, cx));
             Host(memory, px(1000.))
         });
         let memory = host.read_with(cx, |host, _| host.0.clone());
@@ -1096,7 +1212,7 @@ mod tests {
 
         let there = crate::features::backend::Folder::on(other, "/srv/box");
         memory.update(cx, |view, cx| {
-            view.read_for(there.clone(), cx);
+            view.read_for(there.clone(), false, cx);
             assert_eq!(view.scope, super::super::MemoryScope::ThisProject);
             assert!(view.projects.is_empty(), "{:?}", view.projects);
         });
