@@ -89,7 +89,7 @@ raw-window-handle = "0.6"
 webkit2gtk = "2.0"
 # Desktop apps an agent drives (`gentle-screen`): X11 window lists, captures
 # and XTEST input. The version GPUI already locks.
-x11rb = { version = "0.13", features = ["xtest"] }
+x11rb = { version = "0.13", features = ["xtest", "shape", "randr"] }
 # Video theme backgrounds (`platform/video/linux.rs`): GStreamer decodes into
 # an appsink. 0.24 is the newest whose Rust floor (1.83) fits ours; it brings
 # its own glib (WebKitGTK's gtk 0.18 keeps glib 0.18).
@@ -147,7 +147,7 @@ objc2 = "0.6"
 # NSProcessInfo: Low Power Mode, so animated themes can rest (platform::power).
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSProcessInfo"] }
 # NSRunningApplication (and libc's pid_t): `gentle-screen` brings an app forward.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
 # The in-app browser for the Gentle Design canvas (WKWebView as a child view),
 # and its layer, rounded to the card's corners.
 wry = { version = "0.57", default-features = false }

@@ -17,6 +17,7 @@ pub const USAGE: &str = "Usage: gentle-shell-gpui [FOLDER] [OPTIONS]
 
   workspace <command>         Manage the running app's workspaces (workspace --help)
   --tab t|a                   Open a terminal (t) or agent (a) tab here in the running app
+  --themedot <command>        Create or validate a Gentle Dot package (--themedot --help)
   --diagnostics-report [FILE] Rank a diagnostics recording and exit";
 
 /// `gentle-shell-gpui [FOLDER] [--cwd] [-p|--prompt TEXT]`

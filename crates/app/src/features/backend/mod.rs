@@ -70,8 +70,12 @@ pub fn save(choice: &Backend) -> std::io::Result<()> {
 }
 
 /// Where work rooted at `cwd` runs: the distro of a folder under
-/// `\\wsl.localhost\<distro>\`, else the saved choice.
+/// `\\wsl.localhost\<distro>\`, else the saved choice. Dot's own chat always
+/// runs here: other backends can't load the guard that limits its history.
 pub fn for_tab(cwd: &Path) -> Backend {
+    if crate::features::workspace::is_dot_workspace(cwd) {
+        return Backend::Local;
+    }
     Backend::for_folder(&cwd.to_string_lossy()).unwrap_or_else(saved)
 }
 

@@ -245,6 +245,7 @@ pub fn run(
             let quitting = workspace.clone();
             cx.update(|cx| {
                 // The last run crashed: offer to report it.
+                crate::features::companion::install(handle, Some(workspace.clone()), cx);
                 crate::features::diagnostics::report::offer(handle, cx);
                 cx.on_action(move |_: &Quit, cx| {
                     let quitting = quitting.clone();
@@ -262,6 +263,70 @@ pub fn run(
             while let Ok(incoming) = requests.recv().await {
                 let request = match incoming {
                     instance::Incoming::Open(request) => request,
+                    instance::Incoming::DotAction {
+                        request,
+                        reply,
+                        expires,
+                    } => {
+                        cx.update(|cx| {
+                            crate::features::companion::actions::dispatch(
+                                request, reply, expires, cx,
+                            )
+                        });
+                        continue;
+                    }
+                    instance::Incoming::DotPersona { query, reply } => {
+                        use crate::features::companion::{memory, persona};
+                        use crate::features::memory::dot_note;
+                        cx.update(|cx| {
+                            let Some(caller) = persona::origin(&query.session, cx) else {
+                                if let Some(answer) = persona::context_only(&query, cx) {
+                                    let _ = reply.send(answer);
+                                }
+                                return;
+                            };
+                            if !caller.dot || !query.include_memory {
+                                let _ = reply.send(caller.dot.into());
+                                return;
+                            }
+                            let dedicated = caller.dedicated;
+                            let Some(note) = memory::approved_context() else {
+                                let _ = reply.send(query.answer(true, dedicated, || None, None));
+                                return;
+                            };
+                            // Bound the Engram read independently of the IPC deadline.
+                            // Unavailable Engram must not suppress Dot's persona or block IPC.
+                            let deadline = cx
+                                .background_executor()
+                                .timer(std::time::Duration::from_millis(120));
+                            let check = cx.background_spawn(async move {
+                                dot_note::confirmed(&note).then_some(note)
+                            });
+                            cx.spawn(async move |cx| {
+                                let verified = smol::future::or(check, async {
+                                    deadline.await;
+                                    None
+                                })
+                                .await;
+                                let answer = cx.update(|cx| {
+                                    if !caller.current(&query.session, cx) {
+                                        return persona::context_only(&query, cx);
+                                    }
+                                    Some(query.answer(
+                                        true,
+                                        dedicated,
+                                        memory::approved_context,
+                                        verified.as_deref(),
+                                    ))
+                                });
+                                if let Some(answer) = answer {
+                                    let _ = reply.send(answer);
+                                }
+                            })
+                            .detach();
+                        });
+                        continue;
+                    }
                     instance::Incoming::Workspace { command, reply } => {
                         let activate = matches!(
                             &command,
