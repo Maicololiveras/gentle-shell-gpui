@@ -3809,6 +3809,27 @@ impl Server {
         }
     }
 
+    // Desktop always supplies GENTLE_UI_MODE, even when its UI is off.
+    // Older desktop launches may omit the guard entirely.
+    fn agent_options(launch: &Launch) -> (pi_rpc::LaunchOptions, bool) {
+        let mut options = launch.options();
+        if !launch.env.iter().any(|(key, _)| key == "GENTLE_UI_MODE") {
+            return (options, false);
+        }
+        let mut guarded = false;
+        let mut invalid = false;
+        options.extensions.retain(|path| {
+            if !wire::is_dot_guard(path) {
+                return true;
+            }
+            let current = wire::current_dot_guard(path);
+            guarded |= current;
+            invalid |= !current;
+            current
+        });
+        (options, !guarded || invalid)
+    }
+
     /// Start an agent in `cwd` as the server resolves `gentle-shell`, with
     /// what a local tab's `launch` adds (its allowed variables, the app's
     /// instructions, extensions and toolchain folders), resuming the
@@ -3818,11 +3839,20 @@ impl Server {
         launch: Option<&Launch>,
         resume: Option<&str>,
     ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
-        let mut spec = match launch {
-            Some(launch) => pi_rpc::resolve_backend_with(cwd, &launch.options()),
-            None => pi_rpc::resolve_backend(cwd),
+        let (spec, disable_mcp) = match launch {
+            Some(launch) => {
+                // Before a stale guard is dropped from the list.
+                pi_rpc::require_dot_guard(cwd, &launch.options().extensions)
+                    .map_err(|err| format!("{err:#}"))?;
+                let (options, disable_mcp) = Self::agent_options(launch);
+                (pi_rpc::resolve_backend_with(cwd, &options), disable_mcp)
+            }
+            None => (pi_rpc::resolve_backend(cwd), false),
+        };
+        let mut spec = spec.map_err(|err| format!("{err:#}"))?;
+        if disable_mcp {
+            pi_rpc::disable_unguarded_connectors(&mut spec.args);
         }
-        .map_err(|err| format!("{err:#}"))?;
         Self::apply_agent_env(&mut spec.env, launch);
         if let Some(file) = resume {
             spec.args.push("--session".into());
@@ -5014,6 +5044,52 @@ mod tests {
             serde_json::to_vec(&details).unwrap(),
             serde_json::to_vec(&plain_error).unwrap()
         );
+    }
+
+    #[test]
+    fn desktop_requires_a_current_connector_guard_without_disabling_chat() {
+        let dir = std::env::temp_dir().join(format!("gss-mcp-{}", saved::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let guard = dir.join("gentle-dot-persona.ts");
+        let mut launch = Launch::default();
+        assert!(!Server::agent_options(&launch).1);
+        launch.env.push(("GENTLE_UI_MODE".into(), "off".into()));
+        assert!(Server::agent_options(&launch).1);
+        launch.extensions.push(guard.to_string_lossy().into_owned());
+        for source in [
+            None,
+            Some("// previous version"),
+            Some("// gentle-dot-mcp-access-v1\n"),
+        ] {
+            if let Some(source) = source {
+                std::fs::write(&guard, source).unwrap();
+            }
+            let (options, disabled) = Server::agent_options(&launch);
+            assert!(disabled);
+            assert!(options.extensions.is_empty());
+        }
+        let source = wire::DOT_EXTENSION
+            .replace("__GENTLE_PID__", "123")
+            .replace(
+                "__GENTLE_DOT__",
+                &serde_json::to_string(&wire::dot_folder(&guard).unwrap()).unwrap(),
+            )
+            .replace(
+                "__GENTLE_APP__",
+                &serde_json::to_string(&dir.join("desktop")).unwrap(),
+            );
+        let padded = source.replace(
+            "const OWNER = 123;",
+            &format!("const OWNER = {}123;", " ".repeat(64 * 1024 - source.len())),
+        );
+        assert_eq!(padded.len(), 64 * 1024);
+        std::fs::write(&guard, format!("{padded}// trailing content")).unwrap();
+        assert!(Server::agent_options(&launch).1);
+        std::fs::write(&guard, source).unwrap();
+        let (options, disabled) = Server::agent_options(&launch);
+        assert!(!disabled);
+        assert_eq!(options.extensions, [guard]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -6200,11 +6200,15 @@ fn a_restarted_server_brings_its_sessions_back_with_their_ids_and_conversations(
 fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id() {
     let scratch = Scratch::new("launch");
     let project = std::fs::canonicalize(scratch.project().join("project")).unwrap();
-    let client = scratch.client();
+    let mut command = scratch.command("stdio");
+    command.env("GENTLE_SHELL_ARGS", "--exclude-tools read,write");
+    let (client, _) = Scratch::greet(command);
     let prompt = scratch.0.join("instructions.md");
+    let guard = scratch.0.join(relay::DOT_GUARD);
     let launch = relay::Launch {
         env: vec![("GENTLE_UI_MODE".into(), "chosen".into())],
         system_prompt: Some(prompt.to_string_lossy().into_owned()),
+        extensions: vec![guard.to_string_lossy().into_owned()],
         ..relay::Launch::default()
     };
     client
@@ -6227,6 +6231,31 @@ fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id(
         format!("chosen prompt={}", prompt.display())
     );
 
+    // Pi honors only the last exclusion list, including the user's exclusions.
+    let check_guard = |disabled: bool| {
+        let started = agents_started(&scratch);
+        let args: Vec<_> = started.last().unwrap().split_whitespace().collect();
+        assert_eq!(args.contains(&"--no-mcp"), disabled);
+        let excluded = args
+            .windows(2)
+            .rfind(|pair| matches!(pair[0], "--exclude-tools" | "-xt"))
+            .unwrap()[1]
+            .split(',')
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut expected = std::collections::BTreeSet::from(["read", "write"]);
+        if disabled {
+            expected.extend([
+                "subagent_run",
+                "subagent_continue",
+                "subagent_send_message",
+                "subagent_reply",
+                "orchestrator_send_message",
+            ]);
+        }
+        assert_eq!(excluded, expected);
+    };
+    check_guard(true); // The listed guard is missing.
+
     // A server has no window: Agent UI events reach the agent.
     let event = json!({"type": "prompt", "message": "/gentle-ui:event {}"});
     client.send(&relay::request(&session, "e1", event)).unwrap();
@@ -6235,23 +6264,43 @@ fn a_local_client_chooses_how_an_agent_starts_and_restarts_it_under_the_same_id(
     // Started again, the same way, resuming its conversation: the client is
     // told, attaches again and gets the new agent.
     let conversation = project.join("conversation.jsonl");
-    client
-        .send(&relay::restart(
-            &session,
-            project.to_str().unwrap(),
-            None,
-            conversation.to_str(),
-        ))
-        .unwrap();
-    assert_eq!(
-        next(&client, "detached")["reason"],
-        "the session's agent restarted"
-    );
-    client.send(&relay::attach(&session)).unwrap();
-    assert_eq!(
-        next(&client, "snapshot")["messages"][0]["content"],
-        format!("resumed {}", conversation.display())
-    );
+    let restart = || {
+        client
+            .send(&relay::restart(
+                &session,
+                project.to_str().unwrap(),
+                None,
+                conversation.to_str(),
+            ))
+            .unwrap();
+        assert_eq!(
+            next(&client, "detached")["reason"],
+            "the session's agent restarted"
+        );
+        client.send(&relay::attach(&session)).unwrap();
+        assert_eq!(
+            next(&client, "snapshot")["messages"][0]["content"],
+            format!("resumed {}", conversation.display())
+        );
+    };
+    std::fs::write(&guard, "export default function outdated() {}").unwrap();
+    restart();
+    check_guard(true);
+
+    // Once the desktop installs its guard, restart keeps only the user's exclusions.
+    let current = relay::DOT_EXTENSION
+        .replace("__GENTLE_PID__", "123")
+        .replace(
+            "__GENTLE_DOT__",
+            &serde_json::to_string(&relay::dot_folder(&guard).unwrap()).unwrap(),
+        )
+        .replace(
+            "__GENTLE_APP__",
+            &serde_json::to_string(&scratch.0.join("desktop")).unwrap(),
+        );
+    std::fs::write(&guard, current).unwrap();
+    restart();
+    check_guard(false);
     client.send(&json!({"type": "list"})).unwrap();
     let listed = next(&client, "sessions");
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
