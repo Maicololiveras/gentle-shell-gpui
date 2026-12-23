@@ -387,6 +387,7 @@ impl Workspace {
             .when(can_expand, |d| {
                 d.child(self.sidebar_compact_button(true, cx).test_support())
             })
+            .child(self.dot_sidebar_entry(true, cx))
             .child(list)
             .child(Self::new_workspace_button(
                 "compact-new-workspace",

@@ -31,15 +31,24 @@ impl Workspace {
     }
 
     pub(super) fn push_space(&mut self, name: Option<String>, root: PathBuf) -> usize {
-        let base = name.unwrap_or_else(|| ui::split_path(&root).1);
+        let auto_dot_name = name.is_none() && is_dot_workspace(&root);
+        let base = name.unwrap_or_else(|| {
+            if auto_dot_name {
+                DOT_PROJECT.into()
+            } else {
+                ui::split_path(&root).1
+            }
+        });
         let name = workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &base);
-        self.spaces.push(Space::new(name, root));
+        let mut space = Space::new(name, root);
+        space.auto_dot_name = auto_dot_name;
+        self.spaces.push(space);
         self.spaces.len() - 1
     }
 
     /// What a launch shows once the saved workspaces are restored: the one
     /// rooted at `folder` (the command-line argument, created when new),
-    /// else the one shown last; `prompt` opens in a new agent tab there.
+    /// else the last ordinary workspace; `prompt` opens in a new agent tab there.
     /// With neither a saved workspace nor a folder none is created: the
     /// explorer opens to choose one (a prompt opens in the launch folder,
     /// which becomes the first workspace).
@@ -64,6 +73,20 @@ impl Workspace {
                     None => self.open_explorer(window, cx),
                 }
                 return;
+            }
+            None if is_dot_workspace(&self.spaces[self.current].root) => {
+                // Dot opens on an explicit click, never just because it was last shown.
+                let ordinary = (0..self.spaces.len())
+                    .filter(|&i| !is_dot_workspace(&self.spaces[i].root))
+                    .max_by_key(|&i| self.spaces[i].last_active);
+                if let Some(index) = ordinary {
+                    index
+                } else if prompt.is_some() {
+                    self.push_space(None, crate::cli::default_cwd())
+                } else {
+                    self.open_explorer(window, cx);
+                    return;
+                }
             }
             None => self.current,
         };
@@ -261,11 +284,11 @@ impl Workspace {
     /// Workspace indexes in the order the sidebar draws them: a project
     /// group's members together, at its first member's place.
     pub(super) fn workspace_sidebar_order(&self) -> Vec<usize> {
-        gentle_core::workspaces::sidebar_order(
-            self.spaces
-                .iter()
-                .map(|space| space.project_group.as_deref()),
-        )
+        self.sidebar_project_sections()
+            .iter()
+            .flat_map(|section| section.visible_members(&[], true))
+            .copied()
+            .collect()
     }
 
     /// Workspace `n` (1-based) in sidebar order; 9 is the last one. Nothing
@@ -331,14 +354,38 @@ impl Workspace {
     /// [`WorkspaceEvent::RootChanged`] and new tabs open there. Open tabs
     /// keep their own folders.
     pub(super) fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let Some(space) = self.space_mut() else {
+        self.set_workspace_root(self.current, root, cx);
+    }
+
+    pub(super) fn set_workspace_root(
+        &mut self,
+        index: usize,
+        root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.spaces.get_mut(index) else {
             return;
         };
         if space.root == root || !root.is_dir() {
             return;
         }
+        let entering_dot = is_dot_workspace(&root);
+        let name = if entering_dot && !is_dot_workspace(&space.root) {
+            space.auto_dot_name = true;
+            Some(DOT_PROJECT.to_owned())
+        } else if !entering_dot && space.auto_dot_name {
+            space.auto_dot_name = false;
+            Some(ui::split_path(&root).1)
+        } else {
+            None
+        };
         space.root = root.clone();
-        cx.emit(WorkspaceEvent::RootChanged(root));
+        if index == self.current {
+            cx.emit(WorkspaceEvent::RootChanged(root));
+        }
+        if let Some(name) = name {
+            self.replace_workspace_name(index, &name);
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -448,6 +495,9 @@ impl Workspace {
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
         self.replace_workspace_name(index, &name);
+        if let Some(space) = self.spaces.get_mut(index) {
+            space.auto_dot_name = false;
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -571,12 +621,24 @@ impl Workspace {
     /// workspace indexes.
     pub(super) fn apply_workspace_order(
         &mut self,
-        order: &[usize],
+        mut order: Vec<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The sidebar omits Dot. Keep its stored slot so the remap covers every workspace.
+        if order.len() < self.spaces.len() {
+            let mut drawn = vec![false; self.spaces.len()];
+            for &index in &order {
+                drawn[index] = true;
+            }
+            for (index, visible) in drawn.into_iter().enumerate() {
+                if !visible {
+                    order.insert(index, index);
+                }
+            }
+        }
         self.close_popups(window, cx);
-        let remap = gentle_core::workspaces::workspace_index_remap(order);
+        let remap = gentle_core::workspaces::workspace_index_remap(&order);
 
         let mut old: Vec<Option<Space>> = self.spaces.drain(..).map(Some).collect();
         self.spaces = order

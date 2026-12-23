@@ -133,6 +133,7 @@ impl Workspace {
             .size_full()
             .pt_2()
             .child(self.sidebar_search(cx))
+            .child(self.dot_sidebar_entry(false, cx))
             .child(
                 div()
                     .relative()

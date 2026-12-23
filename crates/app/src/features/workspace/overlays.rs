@@ -1218,6 +1218,15 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn show_dot_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Some((Overlay::Settings(_), _))) {
+            self.open_settings(window, cx);
+        }
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_dot(cx));
+        }
+    }
+
     /// Configuration on Remote access.
     pub(super) fn open_remote_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
@@ -1374,7 +1383,14 @@ impl Workspace {
                 ),
             },
         };
-        let view = cx.new(|cx| MemoryView::new(folder, target, window, cx));
+        // A detached chat can ask while a different workspace is selected.
+        // Only the workspace-level brain follows that selection.
+        let dot = !folder.is_remote()
+            && match source {
+                Some(session) => self.is_dot_assistant(session, cx),
+                None => self.space().is_some_and(|s| is_dot_workspace(&s.root)),
+            };
+        let view = cx.new(|cx| MemoryView::new(folder, target, dot, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,

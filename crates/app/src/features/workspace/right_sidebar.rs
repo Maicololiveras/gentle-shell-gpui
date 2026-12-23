@@ -53,7 +53,8 @@ impl Workspace {
         }
         // The folder the focused tab works in, as the Memory screen opens on.
         let folder = crate::features::git::Folder::here(self.active_cwd(cx));
-        let view = cx.new(|cx| MemoryView::new_docked(folder, window, cx));
+        let dot = self.space().is_some_and(|s| is_dot_workspace(&s.root));
+        let view = cx.new(|cx| MemoryView::new_docked(folder, dot, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &MemoryEvent, window, cx| {
                 if this.sidebar_memory_active && this.sidebar_visible {
@@ -248,9 +249,11 @@ impl Workspace {
         self.follow_focused_shell(cx);
         let remote = self.focused_remote_git(cx);
         let tab = self.tab().map(|tab| tab.id);
+        let dot = self.sidebar_memory.is_some()
+            && self.space().is_some_and(|s| is_dot_workspace(&s.root));
         let picked = self.sidebar_memory.as_ref().and_then(|(memory, _)| {
             let pick = memory.read(cx).pick()?;
-            let folder = (pick.tab == tab)
+            let folder = (pick.tab == tab && (!dot || remote.is_some()))
                 .then(|| self.picked_memory_folder(pick.machine.as_deref(), cx))
                 .flatten();
             Some((memory.clone(), folder))
@@ -258,12 +261,12 @@ impl Workspace {
         if let Some((memory, folder)) = picked {
             match folder {
                 Some((folder, project)) => memory.update(cx, |memory, cx| {
-                    memory.set_unavailable(None, cx);
                     if project {
-                        memory.read_for(folder, cx);
+                        memory.read_for(folder, dot, cx);
                     } else {
                         memory.read_anywhere(folder, cx);
                     }
+                    memory.set_unavailable(None, cx);
                 }),
                 None => memory.update(cx, |memory, _| memory.set_pick(None)),
             }
@@ -291,10 +294,10 @@ impl Workspace {
                     .then(|| crate::features::git::Folder::here(self.active_cwd(cx)))
             });
             memory.update(cx, |memory, cx| {
-                memory.set_unavailable(reason, cx);
                 if let Some(folder) = folder {
-                    memory.read_for(folder, cx);
+                    memory.read_for(folder, dot, cx);
                 }
+                memory.set_unavailable(reason, cx);
             });
         }
         let Some((shown, history)) = self.sidebar_history.clone() else {
@@ -1041,6 +1044,9 @@ mod history_refresh_tests {
     #[gpui_kit::test]
     fn files_updates_review_counts_after_missing_child_identity(cx: &mut TestAppContext) {
         let scratch = crate::TestDir::new();
+        // Stop Git discovery at the fixture boundary if temp is inside a repository.
+        // The missing gitdir gives the child no identity until we initialize app.
+        std::fs::write(scratch.0.join(".git"), "gitdir: missing\n").unwrap();
         let root = scratch.0.join("app");
         // Git reports the physical spelling, not necessarily the opened path.
         #[cfg(windows)]
@@ -1054,9 +1060,7 @@ mod history_refresh_tests {
             (ws.sidebar.clone().unwrap(), ws.sessions().pop().unwrap())
         });
         child.read_with(&cx, |s, _| assert_eq!(s.review_count(), None));
-        if !repository(&root, "first") {
-            return;
-        }
+        assert!(repository(&root, "first"));
         std::fs::write(root.join("external.txt"), "new").unwrap();
         let poll = git::observe(&Folder::here(&root), None).unwrap();
         assert_eq!(poll.snapshot.as_ref().unwrap().files.len(), 1);

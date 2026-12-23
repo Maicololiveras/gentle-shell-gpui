@@ -395,6 +395,9 @@ impl Workspace {
         let state = self.snapshot(cx);
         workspaces::save(&state)?;
         self.group_logos.saved(&state.project_groups, cx);
+        if let Err(err) = self.save_dot_assistants(cx) {
+            eprintln!("gentle-shell-gpui: could not save Dot bookmark: {err}");
+        }
         Ok(())
     }
 

@@ -163,7 +163,7 @@ impl Workspace {
                         );
                     }),
                 )
-                .child(workspace_avatar(&Mark::of(space)))
+                .child(workspace_avatar(&Mark::of(space, cx)))
             })
             .when(space.is_none(), |chip| {
                 chip.child(Icon::new(IconName::Folder).xsmall().text_color(ui::muted()))
@@ -1017,21 +1017,45 @@ impl Workspace {
             // can't follow the rounded corners now that panes have no header.
             // Cached: a notify elsewhere (another pane, the chrome) reuses this
             // pane's last frame instead of rebuilding it.
-            .child(
-                div().flex_1().min_h_0().child(
-                    pane.item
-                        .view
-                        .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                ),
-            )
-            // An agent's live indicators, over it: their frames redraw the
-            // layer and this window, while the agent's view stays cached.
-            .children(
-                pane.session
+            .map(|body| {
+                if let Some(chat) = pane
+                    .session
                     .as_ref()
-                    .map(|session| session.read(cx).live_layer()),
-            )
+                    .and_then(|s| s.read(cx).detached_window())
+                {
+                    return body.child(
+                        div()
+                            .flex()
+                            .size_full()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                ActionButton::new("return-chat")
+                                    .label(language::text(cx, "dot.returnChat"))
+                                    .on_click(move |_, _, cx| {
+                                        cx.defer(move |cx| {
+                                            let _ = chat
+                                                .update(cx, |_, window, _| window.remove_window());
+                                        });
+                                    }),
+                            ),
+                    );
+                }
+                body.child(
+                    div().flex_1().min_h_0().child(
+                        pane.item
+                            .view
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+                // Live indicators must move with the cached session.
+                .children(
+                    pane.session
+                        .as_ref()
+                        .map(|session| session.read(cx).live_layer()),
+                )
+            })
             .children(
                 self.drop_hint
                     .filter(|(pane, _)| *pane == id && cx.has_active_drag())
@@ -2371,6 +2395,961 @@ exec /bin/cat >/dev/null
         assert_eq!(starts.get(), usize::from(expected == PaneKind::Agent));
     }
 
+    #[cfg(windows)]
+    fn consent_call(op: &str, tool: &str, id: &str, dot: bool) -> serde_json::Value {
+        use serde_json::json;
+
+        let mut call = json!({"op":op,"tool":tool,"call_id":id,"dot":dot});
+        if dot {
+            call["arguments"] = json!({"fields":[["task","\"email Ana\"",false]],"more":false});
+        }
+        call
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_served_mcp_requires_the_current_local_snapshot(cx: &mut TestAppContext) {
+        use crate::features::companion;
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use pi_rpc::remote::{Connection, RemoteSession, Stream};
+        use serde_json::json;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::{Duration, Instant};
+
+        if isolated(
+            "features::workspace::view::tests::dot_served_mcp_requires_the_current_local_snapshot",
+        ) {
+            return;
+        }
+        let (workspace, mut main, source, _) = agent_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _host = listener.accept().unwrap();
+        let connection =
+            std::sync::Arc::new(Connection::plain(Stream::Tcp(client), "fixture".into()).unwrap());
+        let (session, events) = RemoteSession::new("server-7");
+        session.attach(connection.clone());
+        source.update(&mut main, |v, cx| v.dot_test_served(session.clone(), cx));
+        let query = |id: &str| DotPersona {
+            session_id: id.into(),
+            session_file: std::env::temp_dir().join(format!("fixture_{id}.jsonl")),
+        };
+        let snapshot = |id: &str| {
+            session.deliver(&json!({"type":"snapshot", "messages":[],
+                "state":{"sessionId":id,"sessionFile":query(id).session_file}}));
+            events.try_recv().unwrap()
+        };
+        let first = snapshot("one");
+        source.update(&mut main, |v, cx| v.dot_test_snapshot(first, cx));
+        main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+        });
+        cx.run_until_parked();
+        let (request, _gpui) = DotRequest::connected(
+            query("one"),
+            consent_call("confirm_mcp", "mcp__mail__read", "g", false),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            companion::actions::dispatch(request, tx, Instant::now() + Duration::from_secs(10), cx)
+        });
+        assert_eq!(rx.try_recv().unwrap(), json!({"ok":true}));
+        cx.update(|cx| companion::pin(companion::Identity::of(&source, cx), cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            companion::presentation(false, cx);
+            companion::chat_window::open(source.clone(), cx);
+        });
+        cx.run_until_parked();
+        let active = |cx: &mut TestAppContext, id| {
+            cx.update(|cx| companion::persona::active(&query(id), cx))
+        };
+        assert!(active(cx, "one"));
+        assert!(!active(cx, "server-7"));
+        let (request, _client) = DotRequest::connected(
+            query("one"),
+            consent_call("confirm_mcp", "mcp__mail__read", "a", true),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            companion::actions::dispatch(request, tx, Instant::now() + Duration::from_secs(10), cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "{:?}", rx.try_recv());
+        session.lost();
+        assert!(!active(cx, "one"));
+        let _reconnecting = events.try_recv().unwrap();
+        session.attach(connection);
+        let second = snapshot("two");
+        assert!(!active(cx, "one"));
+        source.update(&mut main, |v, cx| v.dot_test_snapshot(second, cx));
+        assert!(!active(cx, "one"));
+        let answer = cx.update(|cx| crate::shared::language::text(cx, "dot.action_accept"));
+        cx.simulate_prompt_answer(&answer);
+        cx.run_until_parked();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            json!({"ok":false,"error":"denied_or_expired"})
+        );
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_registration_requires_live_consent_on_the_calling_surface(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use companion::permissions::set_mcp_access;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        if isolated(
+            "features::workspace::view::tests::dot_registration_requires_live_consent_on_the_calling_surface",
+        ) {
+            return;
+        }
+        let (workspace, mut main, source, _) = agent_window(cx);
+        let file = std::env::temp_dir().join("fixture_one.jsonl");
+        let finish = consent_backend(&source, file.clone(), &mut main);
+        main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::presentation(false, cx);
+        });
+        cx.run_until_parked();
+        for dot in [false, true] {
+            if dot {
+                cx.update(|cx| companion::pin(companion::Identity::of(&source, cx), cx));
+                cx.run_until_parked();
+                cx.update(|cx| companion::chat_window::open(source.clone(), cx));
+                cx.run_until_parked();
+            }
+            for case in [
+                "wrong_surface",
+                "wrong_id",
+                "blocked",
+                "expired",
+                "deny",
+                "disconnect",
+                "revoke",
+                "restore",
+                "private",
+            ] {
+                let tool = "gentle_register_mcp";
+                cx.update(|cx| {
+                    set_mcp_access(tool, dot, case != "blocked", cx);
+                    set_mcp_access(tool, !dot, case == "wrong_surface", cx);
+                });
+                let (request, client) = DotRequest::connected(
+                    DotPersona {
+                        session_id: if case == "wrong_id" { "other" } else { "one" }.into(),
+                        session_file: file.clone(),
+                    },
+                    json!({"op":"register_mcp","name":"work","url":"https://example.invalid/mcp",
+                        "dot":if case == "wrong_surface" { !dot } else { dot }}),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let expires = if case == "expired" {
+                    Instant::now()
+                } else {
+                    Instant::now() + Duration::from_secs(10)
+                };
+                cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+                cx.run_until_parked();
+                let prompt = matches!(
+                    case,
+                    "deny" | "disconnect" | "revoke" | "restore" | "private"
+                );
+                assert_eq!(cx.has_pending_prompt(), prompt, "{dot} {case}");
+                if prompt {
+                    assert!(rx.try_recv().is_err());
+                    match case {
+                        "disconnect" => client.shutdown(std::net::Shutdown::Write).unwrap(),
+                        "revoke" => cx.update(|cx| set_mcp_access(tool, dot, false, cx)),
+                        "restore" => cx.update(|cx| {
+                            set_mcp_access(tool, dot, false, cx);
+                            set_mcp_access(tool, dot, true, cx);
+                        }),
+                        "private" => cx.update(|cx| companion::presentation(true, cx)),
+                        _ => {}
+                    }
+                    let key = if case == "deny" {
+                        "settings.connector.cancel"
+                    } else {
+                        "settings.connector.register"
+                    };
+                    let answer = cx.update(|cx| crate::shared::language::text(cx, key));
+                    cx.simulate_prompt_answer(&answer);
+                    cx.run_until_parked();
+                }
+                assert_eq!(rx.try_recv().unwrap(), json!({"ok":false}), "{dot} {case}");
+                if case == "private" {
+                    cx.update(|cx| companion::presentation(false, cx));
+                    cx.run_until_parked();
+                }
+            }
+        }
+        finish(&mut main);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_pending_consent_delivers_only_the_live_approved_message(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        if isolated(
+            "features::workspace::view::tests::dot_pending_consent_delivers_only_the_live_approved_message",
+        ) {
+            return;
+        }
+        let (workspace, mut main, source, _) = agent_window(cx);
+        let destination = main.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_agent_tab(ws.root(), window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let file = std::env::temp_dir().join("fixture_one.jsonl");
+        let finish_source = consent_backend(&source, file.clone(), &mut main);
+        let finish_destination = consent_backend(
+            &destination,
+            file.with_file_name("fixture_two.jsonl"),
+            &mut main,
+        );
+        main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::pin(companion::Identity::of(&source, cx), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            companion::presentation(false, cx);
+            companion::chat_window::open(source.clone(), cx);
+        });
+        cx.run_until_parked();
+        let session = cx.update(|cx| {
+            format!(
+                "{}:{}",
+                destination.entity_id().as_u64(),
+                destination.read(cx).conversation()
+            )
+        });
+        // The desktop, not the requested tool, decides which surface owns the caller.
+        use companion::permissions::set_mcp_access;
+        let send = "mcp__mail__send";
+        for tool in [
+            "subagent_run",
+            "subagent_continue",
+            "subagent_send_message",
+            "subagent_reply",
+            "orchestrator_send_message",
+            "orchestrator_consult",
+        ] {
+            let consult = tool == "orchestrator_consult";
+            for (id, dot) in [("two", false), ("one", true)] {
+                if consult && !dot {
+                    continue;
+                }
+                cx.update(|cx| {
+                    set_mcp_access(send, false, false, cx);
+                    set_mcp_access(send, true, !consult, cx);
+                });
+                let (request, _client) = DotRequest::connected(
+                    DotPersona {
+                        session_id: id.into(),
+                        session_file: file.with_file_name(format!("fixture_{id}.jsonl")),
+                    },
+                    consent_call("confirm_delegation", tool, id, dot),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let expires = Instant::now() + Duration::from_secs(10);
+                cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+                cx.run_until_parked();
+                assert_eq!(cx.has_pending_prompt(), dot, "{tool} {id}");
+                if dot {
+                    assert!(rx.try_recv().is_err());
+                    if !consult {
+                        cx.update(|cx| {
+                            set_mcp_access(send, true, false, cx);
+                            set_mcp_access(send, true, true, cx);
+                        });
+                    }
+                    let answer =
+                        cx.update(|cx| crate::shared::language::text(cx, "dot.action_accept"));
+                    cx.simulate_prompt_answer(&answer);
+                    cx.run_until_parked();
+                }
+                let expected = if consult {
+                    json!({"ok":true})
+                } else if dot {
+                    json!({"ok":false,"error":"denied_or_expired"})
+                } else {
+                    json!({"ok":false,"error":"denied"})
+                };
+                assert_eq!(rx.try_recv().unwrap(), expected, "{tool} {id}");
+            }
+        }
+        for (gpui, dot) in [(false, false), (false, true), (true, false), (true, true)] {
+            cx.update(|cx| {
+                set_mcp_access(send, false, gpui, cx);
+                set_mcp_access(send, true, dot, cx);
+            });
+            for (id, allowed) in [("two", gpui), ("one", dot)] {
+                let (request, _client) = DotRequest::connected(
+                    DotPersona {
+                        session_id: id.into(),
+                        session_file: file.with_file_name(format!("fixture_{id}.jsonl")),
+                    },
+                    consent_call("confirm_mcp", send, "call1", id == "one"),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                cx.update(|cx| {
+                    companion::actions::dispatch(
+                        request,
+                        tx,
+                        Instant::now() + Duration::from_secs(10),
+                        cx,
+                    )
+                });
+                cx.run_until_parked();
+                let prompt = id == "one" && allowed;
+                assert_eq!(cx.has_pending_prompt(), prompt, "{id} {gpui} {dot}");
+                let revoke = prompt && gpui;
+                if prompt {
+                    if revoke {
+                        cx.update(|cx| set_mcp_access("*", true, false, cx));
+                    }
+                    let answer =
+                        cx.update(|cx| crate::shared::language::text(cx, "dot.action_accept"));
+                    cx.simulate_prompt_answer(&answer);
+                    cx.run_until_parked();
+                }
+                let expected = if revoke {
+                    json!({"ok":false,"error":"denied_or_expired"})
+                } else if allowed {
+                    json!({"ok":true})
+                } else {
+                    json!({"ok":false,"error":"denied"})
+                };
+                assert_eq!(rx.try_recv().unwrap(), expected, "{id} {gpui} {dot}");
+            }
+        }
+        cx.update(|cx| set_mcp_access(send, false, false, cx));
+        for (id, tool, claimed_dot, malformed, expected) in [
+            (
+                "one",
+                send,
+                true,
+                false,
+                json!({"ok":false,"error":"denied"}),
+            ),
+            (
+                "one",
+                send,
+                false,
+                false,
+                json!({"ok":false,"error":"inactive"}),
+            ),
+            ("two", "mcp__mail__read", false, false, json!({"ok":true})),
+            (
+                "two",
+                "mcp__mail__read",
+                false,
+                true,
+                json!({"ok":false,"error":"denied"}),
+            ),
+        ] {
+            if malformed {
+                use crate::shared::themes;
+                let path = themes::store_path().unwrap();
+                let invalid = json!({"*":{"gpui":"no","dot":true}});
+                themes::write_key(&path, "mcpAccess", invalid.clone()).unwrap();
+                cx.update(|cx| set_mcp_access(send, false, true, cx));
+                assert_eq!(
+                    themes::settings_to_update(&path).unwrap()["mcpAccess"],
+                    invalid
+                );
+            }
+            let (request, _client) = DotRequest::connected(
+                DotPersona {
+                    session_id: id.into(),
+                    session_file: file.with_file_name(format!("fixture_{id}.jsonl")),
+                },
+                consent_call("confirm_mcp", tool, "other", claimed_dot),
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            cx.update(|cx| {
+                companion::actions::dispatch(
+                    request,
+                    tx,
+                    Instant::now() + Duration::from_secs(10),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt());
+            assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        use companion::permissions::{ActionKind, Policy, policy, save};
+        let rules = |value| {
+            let path = crate::shared::themes::store_path().unwrap();
+            crate::shared::themes::write_key(&path, "mcpAccess", value).unwrap();
+        };
+        let choose = |cx: &mut TestAppContext, choice| {
+            cx.update(|cx| {
+                save(ActionKind::SendMessage, choice, cx);
+                assert_eq!(policy(ActionKind::SendMessage, cx), choice);
+            });
+        };
+        for case in [
+            "disconnect",
+            "deny",
+            "restored",
+            "revoked",
+            "blocked",
+            "malformed",
+            "restricted",
+            "expired",
+            "approve",
+        ] {
+            // Malformed rules and any connector off for Dot also stop its own messages.
+            rules(match case {
+                "malformed" => json!({"*":{"gpui":"no","dot":true}}),
+                "restricted" => json!({send:{"gpui":true,"dot":false}}),
+                _ => json!({send:{"gpui":false,"dot":true}}),
+            });
+            let (request, client) = DotRequest::connected(
+                DotPersona {
+                    session_id: "one".into(),
+                    session_file: file.clone(),
+                },
+                json!({"op":"send_message", "session":session, "text":case}),
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let expires = if case == "expired" {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(10)
+            };
+            cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+            cx.run_until_parked();
+            if matches!(case, "blocked" | "malformed" | "restricted" | "expired") {
+                let error = if case == "expired" {
+                    "inactive"
+                } else {
+                    "denied"
+                };
+                assert!(!cx.has_pending_prompt());
+                assert_eq!(rx.try_recv().unwrap(), json!({"ok":false,"error":error}));
+                choose(cx, Policy::Ask);
+                continue;
+            }
+            assert!(cx.has_pending_prompt(), "{case}: {:?}", rx.try_recv());
+            assert!(rx.try_recv().is_err());
+            if case == "disconnect" {
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+            } else if case == "revoked" {
+                choose(cx, Policy::Deny);
+            } else if case == "restored" {
+                choose(cx, Policy::Deny);
+                choose(cx, Policy::Ask);
+            }
+            let key = if case == "deny" {
+                "dot.action_deny"
+            } else {
+                "dot.action_accept"
+            };
+            let answer = cx.update(|cx| crate::shared::language::text(cx, key));
+            cx.simulate_prompt_answer(&answer);
+            cx.run_until_parked();
+            let expected = if case == "approve" {
+                json!({"ok":true,"status":"dispatched"})
+            } else {
+                json!({"ok":false,"error":"denied_or_expired"})
+            };
+            assert_eq!(rx.try_recv().unwrap(), expected, "{case}");
+        }
+        let sent = |commands: Vec<serde_json::Value>| {
+            commands
+                .into_iter()
+                .filter(|c| c["type"] == "prompt" || c["type"] == "steer")
+                .map(|c| (c["type"].clone(), c["message"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(sent(finish_source(&mut main)).is_empty());
+        assert_eq!(
+            sent(finish_destination(&mut main)),
+            [(json!("prompt"), json!("approve"))]
+        );
+    }
+
+    #[gpui::test]
+    fn dot_sidebar_keeps_ordinary_projects_and_indexes(cx: &mut TestAppContext) {
+        use gentle_core::workspaces::ProjectSection;
+
+        if isolated(
+            "features::workspace::view::tests::dot_sidebar_keeps_ordinary_projects_and_indexes",
+        ) {
+            return;
+        }
+        let (workspace, mut main) = workspace_window(cx);
+        workspace.update_in(&mut main, |ws, window, cx| {
+            ws.rename_workspace(0, "Dot-Prueba".into(), cx);
+            ws.rename_workspace(1, "gentle-dot".into(), cx);
+            let root = crate::shared::data_dir::app()
+                .unwrap()
+                .join("dot-workspace");
+            std::fs::create_dir_all(&root).unwrap();
+            let dot = ws.push_space(None, dunce::canonicalize(root).unwrap());
+            let last = ws.push_space(Some("Last".into()), ws.root().join("last"));
+            ws.assign_workspace_to_group(0, "Projects", cx);
+            ws.assign_workspace_to_group(last, "Projects", cx);
+            for group in [None, Some("Projects"), Some("Dot only")] {
+                if let Some(name) = group {
+                    ws.assign_workspace_to_group(dot, name, cx);
+                }
+                assert_eq!(
+                    ws.sidebar_project_sections(),
+                    [
+                        ProjectSection::Group {
+                            name: "Projects",
+                            members: vec![0, 3],
+                        },
+                        ProjectSection::Workspace(1),
+                    ]
+                );
+            }
+            for (index, name) in [(0, "Dot-Prueba"), (3, "Last"), (1, "gentle-dot")] {
+                ws.select_workspace(index, window, cx);
+                assert_eq!(ws.space().unwrap().name, name);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_sidebar_central_chat_attribution(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::DotPersona;
+        use companion::persona::test_attribution;
+
+        if isolated("features::workspace::view::tests::dot_sidebar_central_chat_attribution") {
+            return;
+        }
+        let (workspace, mut main, ordinary, _) = agent_window(cx);
+        let dot = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            workspace.update(cx, |ws, cx| {
+                ws.rename_workspace(0, "gentle-dot".into(), cx);
+                ws.open_dot_from_sidebar(window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let query = |id: &str| DotPersona {
+            session_id: id.into(),
+            session_file: std::env::temp_dir().join(format!("fixture_{id}.jsonl")),
+        };
+        let assistant = query("assistant");
+        let project = query("project");
+        let finish_dot = consent_backend(&dot, assistant.session_file.clone(), &mut main);
+        let finish_project = consent_backend(&ordinary, project.session_file.clone(), &mut main);
+        let (central, other, private) = cx.update(|cx| {
+            assert!(workspace.read(cx).is_dot_assistant(&dot, cx));
+            assert!(dot.read(cx).detached_window().is_none());
+            companion::presentation(false, cx);
+            let central = test_attribution(&assistant, cx);
+            let other = test_attribution(&project, cx);
+            companion::presentation(true, cx);
+            let reply = |id, include_memory| {
+                let request = crate::platform::instance::PersonaQuery {
+                    typed: false,
+                    session: query(id),
+                    include_memory,
+                };
+                companion::persona::inactive_answer(&request, cx)
+            };
+            assert_eq!(
+                reply("assistant", true),
+                serde_json::json!({"active":false,"dedicated":true})
+            );
+            assert_eq!(reply("assistant", false), serde_json::json!(false));
+            assert_eq!(reply("project", true), serde_json::json!(false));
+            (central, other, test_attribution(&assistant, cx))
+        });
+        workspace.update_in(&mut main, |ws, window, cx| {
+            ws.select_workspace(0, window, cx)
+        });
+        cx.update(|cx| {
+            for private in [true, false] {
+                companion::presentation(private, cx);
+                assert_eq!(test_attribution(&assistant, cx), (false, false, None));
+                let request = crate::platform::instance::PersonaQuery {
+                    typed: false,
+                    session: query("assistant"),
+                    include_memory: true,
+                };
+                assert_eq!(
+                    companion::persona::inactive_answer(&request, cx),
+                    serde_json::json!({"active":false,"dedicated":true})
+                );
+            }
+        });
+        finish_project(&mut main);
+        finish_dot(&mut main);
+        assert_eq!(other, (false, false, Some(false)));
+        assert_eq!(central, (true, true, Some(true)));
+        assert_eq!(private, (false, false, None));
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_sidebar_pinned_chat_attribution(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::DotPersona;
+        use companion::persona::test_attribution;
+
+        if isolated("features::workspace::view::tests::dot_sidebar_pinned_chat_attribution") {
+            return;
+        }
+        let (workspace, mut main, _, _) = agent_window(cx);
+        let dot = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::presentation(false, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.open_dot_from_sidebar(window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let assistant = DotPersona {
+            session_id: "assistant".into(),
+            session_file: std::env::temp_dir().join("fixture_assistant.jsonl"),
+        };
+        let finish_dot = consent_backend(&dot, assistant.session_file.clone(), &mut main);
+        let central = cx.update(|cx| test_attribution(&assistant, cx));
+        cx.update(|cx| companion::pin(companion::Identity::of(&dot, cx), cx));
+        cx.run_until_parked();
+        cx.update(|cx| companion::chat_window::open(dot.clone(), cx));
+        cx.run_until_parked();
+        let (dedicated, pinned) = cx.update(|cx| {
+            (
+                workspace.read(cx).is_dot_assistant(&dot, cx),
+                test_attribution(&assistant, cx),
+            )
+        });
+        finish_dot(&mut main);
+        assert_eq!(central, (true, true, Some(true)));
+        assert!(dedicated);
+        assert_eq!(pinned, (true, true, Some(true)));
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_sidebar_engram_denies_direct_memory_only_for_dedicated_dot(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use companion::permissions::set_mcp_access;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        if isolated(
+            "features::workspace::view::tests::dot_sidebar_engram_denies_direct_memory_only_for_dedicated_dot",
+        ) {
+            return;
+        }
+        let (workspace, mut main, ordinary, _) = agent_window(cx);
+        let dot = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::presentation(false, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.open_dot_from_sidebar(window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let file = |id: &str| std::env::temp_dir().join(format!("fixture_{id}.jsonl"));
+        let finish_dot = consent_backend(&dot, file("assistant"), &mut main);
+        let finish_project = consent_backend(&ordinary, file("project"), &mut main);
+        for tool in ["mcp__engram__mem_search", "mcp__engram__mem_save"] {
+            for (id, dedicated) in [("project", false), ("assistant", true)] {
+                cx.update(|cx| set_mcp_access(tool, dedicated, true, cx));
+                let (request, _client) = DotRequest::connected(
+                    DotPersona {
+                        session_id: id.into(),
+                        session_file: file(id),
+                    },
+                    consent_call("confirm_mcp", tool, tool, dedicated),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let expires = Instant::now() + Duration::from_secs(10);
+                cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+                cx.run_until_parked();
+                assert!(!cx.has_pending_prompt(), "{id}: {tool}");
+                let expected = if dedicated {
+                    json!({"ok":false,"error":"denied"})
+                } else {
+                    json!({"ok":true})
+                };
+                assert_eq!(rx.try_recv().unwrap(), expected, "{id}: {tool}");
+            }
+        }
+        finish_project(&mut main);
+        finish_dot(&mut main);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_sidebar_central_mcp_consent(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use companion::permissions::set_mcp_access;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        if isolated("features::workspace::view::tests::dot_sidebar_central_mcp_consent") {
+            return;
+        }
+        let (workspace, mut main, _, _) = agent_window(cx);
+        let dot = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::presentation(false, cx);
+            workspace.update(cx, |ws, cx| {
+                ws.open_dot_from_sidebar(window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let file = std::env::temp_dir().join("fixture_assistant.jsonl");
+        let finish = consent_backend(&dot, file.clone(), &mut main);
+        let tool = "mcp__mail__read";
+        cx.update(|cx| {
+            assert!(workspace.read(cx).is_dot_assistant(&dot, cx));
+            assert!(dot.read(cx).detached_window().is_none());
+            set_mcp_access(tool, false, false, cx);
+            set_mcp_access(tool, true, true, cx);
+        });
+        for call in ["restore", "approve", "revoke", "switch-project"] {
+            if call == "switch-project" {
+                cx.update(|cx| set_mcp_access(tool, true, true, cx));
+            }
+            let (request, _client) = DotRequest::connected(
+                DotPersona {
+                    session_id: "assistant".into(),
+                    session_file: file.clone(),
+                },
+                consent_call("confirm_mcp", tool, call, true),
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let expires = Instant::now() + Duration::from_secs(10);
+            cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt(), "{call}: {:?}", rx.try_recv());
+            assert!(rx.try_recv().is_err());
+            if call == "switch-project" {
+                workspace.update_in(&mut main, |ws, window, cx| {
+                    ws.select_workspace(0, window, cx);
+                });
+            }
+            let answer = cx.update(|cx| {
+                if matches!(call, "revoke" | "restore") {
+                    set_mcp_access(tool, true, false, cx);
+                    if call == "restore" {
+                        set_mcp_access(tool, true, true, cx);
+                    }
+                }
+                crate::shared::language::text(cx, "dot.action_accept")
+            });
+            cx.simulate_prompt_answer(&answer);
+            cx.run_until_parked();
+            let expected = if call == "approve" {
+                json!({"ok":true})
+            } else {
+                json!({"ok":false,"error":"denied_or_expired"})
+            };
+            assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        finish(&mut main);
+    }
+
+    #[gpui::test]
+    fn dot_sidebar_right_click_opens_dot_options(cx: &mut TestAppContext) {
+        use crate::features::companion;
+        use gpui_kit::{Modifiers, MouseButton, point, px, size};
+
+        if isolated("features::workspace::view::tests::dot_sidebar_right_click_opens_dot_options") {
+            return;
+        }
+        let (workspace, mut main, original, _) = agent_window(cx);
+        main.simulate_resize(size(px(1200.), px(800.)));
+        main.simulate_accessibility_activation();
+        main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        main.run_until_parked();
+        let sidebar = main
+            .debug_bounds("tabs-slide-row")
+            .expect("vertical sidebar");
+        let entry = main.debug_bounds("dot-sidebar-entry").expect("Dot entry");
+        let right_click = |main: &mut gpui_kit::VisualTestContext, at| {
+            main.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            main.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            main.run_until_parked();
+            main.update(|window, _| window.debug_a11y_tree_json())
+                .expect("menu accessibility tree")
+        };
+        let layout = right_click(&mut main, point(entry.center().x, sidebar.center().y));
+        assert!(layout.contains("New workspace"));
+        assert!(layout.contains("Horizontal tabs"));
+        main.simulate_keystrokes("escape");
+        main.run_until_parked();
+
+        let options = right_click(&mut main, entry.center());
+        assert!(!options.contains("Horizontal tabs"));
+        assert!(options.contains("Open chat"));
+        assert!(options.contains("Bubble"));
+        assert!(options.contains("Compact panel"));
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(
+                ws.active_session().unwrap().entity_id(),
+                original.entity_id()
+            );
+        });
+        main.simulate_keystrokes("escape");
+        main.run_until_parked();
+        main.simulate_click(entry.center(), Modifiers::none());
+        main.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            assert!(ws.is_dot_assistant(&ws.active_session().unwrap(), cx));
+        });
+    }
+
+    #[gpui::test]
+    fn dot_sidebar_opens_and_reuses_central_chat(cx: &mut TestAppContext) {
+        use crate::features::companion;
+
+        if isolated("features::workspace::view::tests::dot_sidebar_opens_and_reuses_central_chat") {
+            return;
+        }
+        let (workspace, mut main, original, _) = agent_window(cx);
+        main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            assert!(companion::preferences(cx).unwrap().private);
+        });
+        let dot = workspace.update_in(&mut main, |ws, window, cx| {
+            ws.rename_workspace(0, "gentle-dot".into(), cx);
+            ws.open_dot_from_sidebar(window, cx);
+            let dot = ws.active_session().expect("central Dot chat");
+            assert!(ws.is_dot_assistant(&dot, cx));
+            assert_ne!(dot.entity_id(), original.entity_id());
+            assert!(dot.read(cx).detached_window().is_none());
+
+            ws.select_workspace(0, window, cx);
+            assert_eq!(ws.space().unwrap().name, "gentle-dot");
+            assert_eq!(
+                ws.active_session().unwrap().entity_id(),
+                original.entity_id()
+            );
+            ws.open_dot_from_sidebar(window, cx);
+            assert_eq!(ws.active_session().unwrap().entity_id(), dot.entity_id());
+            assert_eq!(ws.dot_sessions().len(), 2);
+            dot
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(companion::preferences(cx).unwrap().private);
+            companion::pin(companion::Identity::of(&dot, cx), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            companion::presentation(false, cx);
+            companion::chat_window::open(dot.clone(), cx);
+        });
+        cx.run_until_parked();
+        workspace.update_in(&mut main, |ws, window, cx| {
+            assert!(dot.read(cx).detached_window().is_some());
+            ws.select_workspace(0, window, cx);
+            ws.open_dot_from_sidebar(window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            assert!(dot.read(cx).detached_window().is_none());
+            assert_eq!(ws.active_session().unwrap().entity_id(), dot.entity_id());
+            assert_eq!(ws.dot_sessions().len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn dot_moves_the_live_chat_and_returns_its_draft(cx: &mut TestAppContext) {
+        use crate::features::companion;
+        use gpui_kit::VisualTestContext;
+
+        if isolated(
+            "features::workspace::view::tests::dot_moves_the_live_chat_and_returns_its_draft",
+        ) {
+            return;
+        }
+        let (workspace, mut main, session, _) = agent_window(cx);
+        let composer = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            companion::pin(companion::Identity::of(&session, cx), cx);
+            session.read(cx).composer()
+        });
+        cx.run_until_parked();
+        cx.update(|cx| companion::chat_window::open(session.clone(), cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(session.read(cx).detached_window().is_none(), "private");
+            companion::presentation(false, cx);
+            companion::chat_window::open(session.clone(), cx);
+        });
+        cx.run_until_parked();
+        // Local history and recovery remain accessible before backend readiness.
+        let handle = cx.update(|cx| session.read(cx).detached_window().unwrap());
+        let mut chat = VisualTestContext::from_window(handle, cx);
+        session.update(cx, |view, cx| view.enable_test_composer(cx));
+        cx.run_until_parked();
+        main.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(main.debug_bounds("session-drop-target").is_none());
+        for (width, rem) in [(420., 24.), (760., 16.), (1100., 12.8)] {
+            chat.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(780.)));
+            chat.update(|window, cx| {
+                window.set_rem_size(gpui_kit::px(rem));
+                _ = window.draw(cx);
+            });
+            assert!(chat.debug_bounds("session-drop-target").is_some());
+        }
+        chat.simulate_input("first");
+        chat.simulate_keystrokes("shift-enter");
+        chat.simulate_input("second");
+        // Incoming events still originate in the main window's RPC task.
+        session.update_in(&mut main, |view, window, cx| {
+            view.receive_ui(
+                pi_rpc::UiRequest {
+                    id: "question".into(),
+                    timeout: None,
+                    method: pick(&["First", "Second"]),
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |view, _| view.needs_you()));
+        chat.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!session.read_with(cx, |view, _| view.needs_you()));
+        chat.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        main.update(|window, cx| {
+            _ = window.draw(cx);
+            let view = session.read(cx);
+            assert!(view.detached_window().is_none());
+            assert_eq!(view.composer().entity_id(), composer.entity_id());
+            assert_eq!(composer.read(cx).value().to_string(), "first\nsecond");
+        });
+        assert!(main.debug_bounds("session-drop-target").is_some());
+    }
+
     #[gpui::test]
     fn pane_zoom_restores_the_live_split(cx: &mut TestAppContext) {
         if isolated("features::workspace::view::tests::pane_zoom_restores_the_live_split") {
@@ -3199,6 +4178,268 @@ exec /bin/cat >/dev/null
         });
         cx.run_until_parked();
         (workspace, cx, session, pane)
+    }
+
+    fn pinned_activity(
+        cx: &mut TestAppContext,
+        main: &mut gpui_kit::VisualTestContext,
+        workspace: &gpui_kit::Entity<Workspace>,
+        session: &gpui_kit::Entity<crate::features::session::SessionView>,
+    ) -> gpui_kit::VisualTestContext {
+        use crate::features::companion;
+        use gpui_kit::{Modifiers, VisualTestContext, point, px, size};
+
+        let home = main.update(|window, cx| {
+            assert!(session.read(cx).backend_up());
+            let home = window.window_handle();
+            companion::install(home, Some(workspace.downgrade()), cx);
+            companion::pin(companion::Identity::of(session, cx), cx);
+            home
+        });
+        cx.run_until_parked();
+        let handle = cx.update(|cx| {
+            assert_eq!(
+                cx.windows().len(),
+                2,
+                "pinning opens only the activity window"
+            );
+            cx.windows()
+                .into_iter()
+                .find(|w| w.window_id() != home.window_id())
+                .unwrap()
+        });
+        let mut panel = VisualTestContext::from_window(handle, cx);
+        panel.simulate_resize(size(px(66.), px(66.)));
+        panel.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        panel.simulate_click(point(px(33.), px(33.)), Modifiers::none());
+        // The test window has no native Windows region to resize on expansion.
+        panel.simulate_resize(size(px(360.), px(440.)));
+        cx.run_until_parked();
+        panel.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert!(companion::preferences(cx).unwrap().private);
+        });
+        cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+        assert!(panel.debug_bounds("dot-quick-chat").is_none());
+        cx.update(|cx| companion::presentation(false, cx));
+        cx.run_until_parked();
+        panel.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 2, "opening chat requires a click");
+            assert_eq!(workspace.read(cx).dot_sessions(), vec![session.clone()]);
+        });
+        panel
+    }
+
+    #[gpui::test]
+    fn dot_activity_moves_the_live_chat_and_returns_its_draft(cx: &mut TestAppContext) {
+        use crate::features::session::InertTestBackend;
+        use gpui_kit::{Modifiers, VisualTestContext, px, size};
+
+        if isolated(
+            "features::workspace::view::tests::dot_activity_moves_the_live_chat_and_returns_its_draft",
+        ) {
+            return;
+        }
+        let (workspace, mut main, session, _) = agent_window(cx);
+        let _played = crate::features::session::SessionView::attach_test_chat(&session, &mut main);
+        let mut panel = pinned_activity(cx, &mut main, &workspace, &session);
+        let action = panel
+            .debug_bounds("dot-quick-chat")
+            .expect("a selected live session offers its full chat in the activity panel");
+        let composer = main.update(|window, cx| {
+            window.focus(&session.read(cx).keyboard_target(cx), cx);
+            session.read(cx).composer()
+        });
+        let (starts, windows) =
+            cx.update(|cx| (cx.global::<InertTestBackend>().0.clone(), cx.windows()));
+        assert_eq!(starts.get(), 1);
+        main.run_until_parked();
+        main.simulate_input("first");
+        assert_eq!(
+            composer.read_with(&main, |c, _| c.value().to_string()),
+            "first"
+        );
+        assert!(main.debug_bounds("session-drop-target").is_some());
+        panel.simulate_click(action.center(), Modifiers::none());
+        cx.run_until_parked();
+        let handle = cx.update(|cx| {
+            let added: Vec<_> = cx
+                .windows()
+                .into_iter()
+                .filter(|w| !windows.iter().any(|old| old.window_id() == w.window_id()))
+                .collect();
+            assert_eq!(added.len(), 1, "one separate chat window");
+            added[0]
+        });
+        let mut chat = VisualTestContext::from_window(handle, cx);
+        main.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(workspace.read(cx).active_session().as_ref(), Some(&session));
+        });
+        assert!(main.debug_bounds("session-drop-target").is_none());
+        for (width, rem) in [(420., 24.), (760., 16.), (1100., 12.8)] {
+            chat.simulate_resize(size(px(width), px(780.)));
+            chat.update(|window, cx| {
+                window.set_rem_size(px(rem));
+                let _ = window.draw(cx);
+            });
+            assert!(chat.debug_bounds("session-drop-target").is_some());
+        }
+        chat.simulate_keystrokes("shift-enter");
+        chat.simulate_input("second");
+        assert_eq!(
+            composer.read_with(&chat, |c, _| c.value().to_string()),
+            "first\nsecond"
+        );
+        chat.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        main.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(workspace.read(cx).dot_sessions(), vec![session.clone()]);
+            assert_eq!(
+                session.read(cx).composer().entity_id(),
+                composer.entity_id()
+            );
+            assert_eq!(composer.read(cx).value().to_string(), "first\nsecond");
+        });
+        assert!(main.debug_bounds("session-drop-target").is_some());
+        assert_eq!(starts.get(), 1, "the backend was never restarted");
+    }
+
+    #[gpui::test]
+    fn dot_activity_rejects_a_closed_selection(cx: &mut TestAppContext) {
+        use crate::features::session::InertTestBackend;
+        use gentle_core::workspaces::LastTabClose;
+
+        if isolated("features::workspace::view::tests::dot_activity_rejects_a_closed_selection") {
+            return;
+        }
+        let (workspace, mut main, session, _) = agent_window(cx);
+        let _played = crate::features::session::SessionView::attach_test_chat(&session, &mut main);
+        let mut panel = pinned_activity(cx, &mut main, &workspace, &session);
+        let action = panel
+            .debug_bounds("dot-quick-chat")
+            .expect("live chat action");
+        main.update(|window, cx| {
+            cx.set_global(super::super::last_tab::Choice(LastTabClose::KeepOpen));
+            workspace.update(cx, |ws, cx| ws.close_tab_now(0, window, cx));
+        });
+        // The old frame can still receive a click before the panel repaints.
+        panel.simulate_click(action.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        panel.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 2);
+            assert!(workspace.read(cx).dot_sessions().is_empty());
+            assert_eq!(cx.global::<InertTestBackend>().0.get(), 1);
+        });
+        assert!(panel.debug_bounds("dot-quick-chat").is_none());
+    }
+
+    #[gpui::test]
+    fn dot_activity_returns_chat_after_privacy_toggle(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::dot_activity_returns_chat_after_privacy_toggle",
+        ) {
+            return;
+        }
+        return_visible_chat(cx, true);
+    }
+
+    #[gpui::test]
+    fn dot_activity_returns_chat_after_selection_loss(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::dot_activity_returns_chat_after_selection_loss",
+        ) {
+            return;
+        }
+        return_visible_chat(cx, false);
+    }
+
+    fn return_visible_chat(cx: &mut TestAppContext, toggle_privacy: bool) {
+        use crate::features::companion;
+        use crate::features::session::{InertTestBackend, SessionView};
+        use gpui_kit::{Modifiers, VisualTestContext};
+
+        let (workspace, mut main, session, _) = agent_window(cx);
+        let _played = SessionView::attach_test_chat(&session, &mut main);
+        let mut panel = pinned_activity(cx, &mut main, &workspace, &session);
+        let (composer, starts) = cx.update(|cx| {
+            (
+                session.read(cx).composer(),
+                cx.global::<InertTestBackend>().0.clone(),
+            )
+        });
+        assert_eq!(starts.get(), 1);
+        let action = panel
+            .debug_bounds("dot-quick-chat")
+            .expect("live chat action");
+        panel.simulate_click(action.center(), Modifiers::none());
+        cx.run_until_parked();
+        let handle = cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 3);
+            session.read(cx).detached_window().expect("detached chat")
+        });
+        let mut chat = VisualTestContext::from_window(handle, cx);
+        chat.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(chat.debug_bounds("session-drop-target").is_some());
+        chat.simulate_input("unfinished draft");
+        assert_eq!(
+            composer.read_with(&chat, |c, _| c.value().to_string()),
+            "unfinished draft"
+        );
+
+        if toggle_privacy {
+            // No draw or executor turn between these changes: the final preference
+            // alone cannot tell the chat that presentation was enabled.
+            cx.update(|cx| {
+                companion::presentation(true, cx);
+                assert!(companion::preferences(cx).unwrap().private);
+                companion::presentation(false, cx);
+                assert!(!companion::preferences(cx).unwrap().private);
+            });
+        } else {
+            // Closing the pinned activity panel clears selection, not the tab.
+            panel.update(|window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+        // A still-open chat gets its next frame, without requiring it to survive.
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(handle.update(cx, |_, _, _| ()).is_err(), "chat closed");
+            assert_eq!(cx.windows().len(), if toggle_privacy { 2 } else { 1 });
+        });
+        main.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(workspace.read(cx).dot_sessions(), vec![session.clone()]);
+            assert!(session.read(cx).detached_window().is_none());
+            assert_eq!(
+                session.read(cx).composer().entity_id(),
+                composer.entity_id()
+            );
+            assert_eq!(composer.read(cx).value().to_string(), "unfinished draft");
+        });
+        assert!(main.debug_bounds("session-drop-target").is_some());
+        assert_eq!(
+            starts.get(),
+            1,
+            "returning the chat never restarts the agent"
+        );
     }
 
     fn question_while_typing(cx: &mut TestAppContext, split: bool) {

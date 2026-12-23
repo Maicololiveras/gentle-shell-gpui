@@ -467,10 +467,13 @@ impl Workspace {
                 cx,
             );
         } else {
+            let dot = self
+                .dot_tab(tab.space, tab.id)
+                .map(|s| crate::features::companion::Identity::of(&s, cx));
             self.open_owned_menu(
                 "tab-menu",
                 position,
-                move |menu, _, cx| Self::tab_actions_menu(menu, weak, tab, cx),
+                move |menu, _, cx| Self::tab_actions_menu(menu, weak, tab, dot, cx),
                 window,
                 cx,
             );
@@ -991,7 +994,7 @@ impl Workspace {
         };
         self.spaces[from].project_group = group;
         let order = gentle_core::workspaces::reorder_drawn(&drawn, from_at, target);
-        self.apply_workspace_order(&order, window, cx);
+        self.apply_workspace_order(order, window, cx);
     }
 
     /// The Workspaces heading is above every group, even with no loose rows.
@@ -1010,7 +1013,7 @@ impl Workspace {
         }
         // Even the first row needs its membership change saved.
         let order = gentle_core::workspaces::reorder_drawn(&drawn, from_at, 0);
-        self.apply_workspace_order(&order, window, cx);
+        self.apply_workspace_order(order, window, cx);
     }
 
     /// A workspace dropped on a group's header joins it as its last member,
@@ -1043,14 +1046,14 @@ impl Workspace {
                 return;
             }
             let order = gentle_core::workspaces::reorder_drawn(&drawn, from_at, last);
-            self.apply_workspace_order(&order, window, cx);
+            self.apply_workspace_order(order, window, cx);
             return;
         }
         self.assign_workspace_to_group(from, name, cx);
         if let (Some(last), Some(from_at)) = (last, from_at) {
             let to = if from_at < last { last } else { last + 1 };
             let order = gentle_core::workspaces::reorder_drawn(&drawn, from_at, to);
-            self.apply_workspace_order(&order, window, cx);
+            self.apply_workspace_order(order, window, cx);
         }
     }
 

@@ -32,7 +32,10 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(EVERY).await;
                 if this
-                    .update_in(cx, |this, window, cx| this.check_shell(window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.check_dot_connectors(window, cx);
+                        this.check_shell(window, cx);
+                    })
                     .is_err()
                 {
                     break;

@@ -21,6 +21,7 @@ pub(super) struct Mark {
     badge: Badge,
     /// A project group's image logo, shown in place of the glyph.
     logo: Option<PathBuf>,
+    dot: Option<std::sync::Arc<Image>>,
 }
 
 /// What the badge picker edits: a workspace, by index, a project group, by
@@ -224,11 +225,13 @@ pub(super) fn save_group_logo(path: &Path) -> anyhow::Result<String> {
 }
 
 impl Mark {
-    pub fn of(space: &Space) -> Self {
+    pub fn of(space: &Space, cx: &App) -> Self {
         Self {
             name: space.name.clone().into(),
             badge: space.badge,
             logo: None,
+            dot: is_dot_workspace(&space.root)
+                .then(|| crate::features::companion::avatar::workspace_image(cx)),
         }
     }
 
@@ -236,6 +239,7 @@ impl Mark {
     /// initials, as a local workspace's.
     pub fn machine(space: &SavedMachineWorkspace) -> Self {
         Self {
+            dot: None,
             name: space.name.clone().into(),
             badge: space.badge,
             logo: None,
@@ -252,6 +256,7 @@ impl Mark {
     pub fn group(name: &str, style: Option<&ProjectGroupStyle>) -> Self {
         Self {
             name: name.to_string().into(),
+            dot: None,
             badge: style.map(|style| style.badge).unwrap_or_default(),
             logo: style
                 .and_then(|style| style.logo.as_deref())
@@ -271,6 +276,15 @@ impl Mark {
     /// The chosen icon, or the first `letters` initials, about `size` px
     /// tall, in `color`.
     pub fn glyph(&self, size: f32, letters: usize, color: Hsla) -> AnyElement {
+        if let Some(image) = &self.dot {
+            return div()
+                .id("dot-workspace-avatar")
+                .debug_selector(|| "dot-workspace-avatar".into())
+                .size(rems(size * 1.5 / 16.))
+                .child(img(image.clone()).size_full())
+                .test_support()
+                .into_any_element();
+        }
         let Some(logo) = &self.logo else {
             return self.badge_glyph(size, letters, color);
         };
@@ -278,6 +292,7 @@ impl Mark {
             name: self.name.clone(),
             badge: self.badge,
             logo: None,
+            dot: None,
         };
         img(logo.clone())
             .size(rems(size * 1.5 / 16.))
@@ -602,7 +617,7 @@ impl Workspace {
                     self.close_badge_picker(window, cx);
                     return None;
                 };
-                (Mark::of(space), space.badge, false)
+                (Mark::of(space, cx), space.badge, false)
             }
             BadgeTarget::Machine { machine, root } => {
                 let Some(space) = self.machine_spaces.find(machine, root) else {

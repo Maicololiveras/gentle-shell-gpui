@@ -2908,6 +2908,228 @@ pub(super) mod launcher_tests {
         });
     }
 
+    /// The docked Memory's folder (its machine's key and path) after a draw,
+    /// whether it lists every project, and its machine picker's choices.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn docked_memory(
+        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> (
+        (Option<String>, std::path::PathBuf),
+        bool,
+        Vec<(Option<String>, String, bool)>,
+    ) {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = workspace.read(cx);
+            let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+            let folder = memory.folder();
+            (
+                (
+                    folder.machine().map(|r| r.fingerprint().to_string()),
+                    folder.path().to_path_buf(),
+                ),
+                #[cfg(unix)]
+                memory.shows_all_projects(),
+                #[cfg(not(unix))]
+                (memory.test_header(cx)
+                    == crate::shared::language::text(cx, "memory.header.all_projects")),
+                memory.machine_choices(cx),
+            )
+        })
+    }
+
+    /// Choose `machine` (its key; `None`: this computer) in the docked
+    /// Memory's machine picker, as its menu does.
+    pub(super) fn pick(
+        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
+        machine: Option<&str>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(|_, cx| {
+            let memory = workspace
+                .read(cx)
+                .sidebar_memory
+                .as_ref()
+                .unwrap()
+                .0
+                .clone();
+            let picked = crate::features::memory::PickMachine(machine.map(str::to_string));
+            memory.update(cx, |_, cx| cx.emit(picked));
+        });
+    }
+
+    fn serve_memory_machine(
+        saved: &SavedMachine,
+        engram: bool,
+        cwd: &str,
+        cx: &mut VisualTestContext,
+    ) -> Connection {
+        let (connection, peer) = relay_pair();
+        let hello =
+            serde_json::json!({"type": "hello", "version": 1, "exec": true, "engram": engram});
+        let session = pi_rpc::remote::relay::SessionInfo {
+            cwd: Some(cwd.into()),
+            ..pi_rpc::remote::relay::SessionInfo::named("s", "s")
+        };
+        cx.update(|_, cx| {
+            remote::serve_machine(saved.clone(), connection, &hello, vec![session], cx)
+        });
+        peer
+    }
+
+    fn dot_memory_workspace(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<super::super::super::Workspace>,
+        gpui_kit::VisualTestContext,
+        SavedMachine,
+        Connection,
+    ) {
+        let data = crate::shared::data_dir::app().unwrap();
+        let root = data.join("dot-workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let space = Space::new("Notes".into(), root);
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        cx.update(|window, cx| {
+            remote::load(
+                Some(data.join("settings.json")),
+                Some(data.join("remote")),
+                false,
+                cx,
+            );
+            workspace.update(cx, |ws, cx| {
+                ws.reveal_right_tool(crate::features::workspaces::LayoutTool::Engram, window, cx);
+                let memory = &ws.sidebar_memory.as_ref().unwrap().0;
+                memory.update(cx, |view, _| view.without_engram());
+                assert_eq!(memory.read(cx).test_header(cx), "Engram · gentle-dot");
+            });
+        });
+        let far = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+        let peer = serve_memory_machine(&far, true, "/home/me/app", &mut cx);
+        (workspace, cx, far, peer)
+    }
+
+    fn open_memory_remote_tab(
+        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
+        machine: &SavedMachine,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        let at = remote::SessionRef {
+            machine: machine.fingerprint.clone(),
+            machine_name: machine.name.clone(),
+            session: "s".into(),
+            title: "s".into(),
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
+                ws.sync_docked(window, cx);
+                let memory = &ws.sidebar_memory.as_ref().unwrap().0;
+                memory.update(cx, |view, _| view.without_engram());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dot_memory_local_pick_keeps_scope_and_remote_return(cx: &mut TestAppContext) {
+        if crate::features::workspace::isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::dot_memory_local_pick_keeps_scope_and_remote_return",
+        ) {
+            return;
+        }
+        let (workspace, mut cx, far, _peer) = dot_memory_workspace(cx);
+        open_memory_remote_tab(&workspace, &far, &mut cx);
+        let remote_folder = (
+            Some(far.fingerprint.clone()),
+            std::path::PathBuf::from("/home/me/app"),
+        );
+        assert_eq!(docked_memory(&workspace, &mut cx).0, remote_folder);
+
+        pick(&workspace, None, &mut cx);
+        // Drop the pick's loads before docked_memory runs the executor.
+        let header = cx.update(|_, cx| {
+            let memory = workspace
+                .read(cx)
+                .sidebar_memory
+                .as_ref()
+                .unwrap()
+                .0
+                .clone();
+            memory.update(cx, |view, _| view.without_engram());
+            memory.read(cx).test_header(cx)
+        });
+        let (folder, all, choices) = docked_memory(&workspace, &mut cx);
+        let root = crate::shared::data_dir::app()
+            .unwrap()
+            .join("dot-workspace");
+        assert_eq!(folder, (None, root));
+        assert!(!all);
+        assert_eq!(header, "Engram · gentle-dot");
+        assert_eq!(
+            choices,
+            [
+                (None, "This computer".into(), true),
+                (Some(far.fingerprint.clone()), far.name.clone(), false),
+            ]
+        );
+        assert!(cx.debug_bounds("memory-scope").is_none());
+        assert!(cx.debug_bounds("memory-machines").is_some());
+
+        pick(&workspace, Some(&far.fingerprint), &mut cx);
+        let (folder, all, choices) = docked_memory(&workspace, &mut cx);
+        assert_eq!(folder, remote_folder);
+        assert!(!all);
+        assert!(cx.debug_bounds("memory-scope").is_some());
+        assert_eq!(
+            choices,
+            [
+                (None, "This computer".into(), false),
+                (Some(far.fingerprint), far.name, true),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dot_memory_unsupported_remote_keeps_machine_picker(cx: &mut TestAppContext) {
+        if crate::features::workspace::isolate_test_homes(
+            "features::workspace::sidebars::machines::launcher_tests::dot_memory_unsupported_remote_keeps_machine_picker",
+        ) {
+            return;
+        }
+        let (workspace, mut cx, far, _peer) = dot_memory_workspace(cx);
+        let old = SavedMachine::over_ssh(&SshAddress::parse("me@old").unwrap());
+        let _old_peer = serve_memory_machine(&old, false, "/home/me/old", &mut cx);
+        open_memory_remote_tab(&workspace, &old, &mut cx);
+        let (_, _, choices) = docked_memory(&workspace, &mut cx);
+        cx.update(|_, cx| {
+            let memory = workspace
+                .read(cx)
+                .sidebar_memory
+                .as_ref()
+                .unwrap()
+                .0
+                .read(cx);
+            assert!(memory.unavailable().unwrap().contains(&old.name));
+        });
+        assert_eq!(
+            choices,
+            [
+                (None, "This computer".into(), false),
+                (Some(far.fingerprint), far.name, false),
+            ]
+        );
+        assert!(cx.debug_bounds("memory-machines").is_some());
+    }
+
     pub(in crate::features::workspace::sidebars) fn relay_pair() -> (Connection, Connection) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let desktop = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -3062,6 +3284,7 @@ mod tests {
     use super::super::super::remote_close;
     use super::super::super::render::tests::drawn_workspace;
     use super::super::super::{Space, Tab, TabState};
+    use super::launcher_tests::{docked_memory, pick};
     use super::{Placement, SavedMachine, SessionRef, remote};
     use crate::features::workspaces::{SavedPane, SavedTab};
     use crate::shared::pane::{PaneKind, PaneTree};
@@ -5044,56 +5267,6 @@ mod tests {
             .map(|(id, cwd)| listed(id, std::path::Path::new(cwd)))
             .collect();
         cx.update(|_, cx| remote::serve_machine(saved.clone(), recorded().0, &hello, sessions, cx));
-    }
-
-    /// The docked Memory's folder (its machine's key and path) after a draw,
-    /// whether it lists every project, and its machine picker's choices.
-    #[allow(clippy::type_complexity)]
-    fn docked_memory(
-        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
-        cx: &mut gpui_kit::VisualTestContext,
-    ) -> (
-        (Option<String>, std::path::PathBuf),
-        bool,
-        Vec<(Option<String>, String, bool)>,
-    ) {
-        cx.update(|window, cx| {
-            let _ = window.draw(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            let ws = workspace.read(cx);
-            let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
-            let folder = memory.folder();
-            (
-                (
-                    folder.machine().map(|r| r.fingerprint().to_string()),
-                    folder.path().to_path_buf(),
-                ),
-                memory.shows_all_projects(),
-                memory.machine_choices(cx),
-            )
-        })
-    }
-
-    /// Choose `machine` (its key; `None`: this computer) in the docked
-    /// Memory's machine picker, as its menu does.
-    fn pick(
-        workspace: &gpui_kit::Entity<super::super::super::Workspace>,
-        machine: Option<&str>,
-        cx: &mut gpui_kit::VisualTestContext,
-    ) {
-        cx.update(|_, cx| {
-            let memory = workspace
-                .read(cx)
-                .sidebar_memory
-                .as_ref()
-                .unwrap()
-                .0
-                .clone();
-            let picked = crate::features::memory::PickMachine(machine.map(str::to_string));
-            memory.update(cx, |_, cx| cx.emit(picked));
-        });
     }
 
     /// The docked Memory's machine picker shows only while another machine

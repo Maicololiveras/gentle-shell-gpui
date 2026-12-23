@@ -226,6 +226,7 @@ impl Workspace {
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         tab: TabMenu,
+        dot: Option<crate::features::companion::Identity>,
         cx: &App,
     ) -> PopupMenu {
         let TabMenu {
@@ -247,6 +248,16 @@ impl Workspace {
             weak,
         );
         let mut menu = menu
+            .item(
+                PopupMenuItem::new(language::text(cx, "dot.convert"))
+                    .icon(Icon::new(IconName::Sparkles))
+                    .disabled(dot.is_none())
+                    .on_click(move |_, _, cx| {
+                        if let Some(target) = dot.clone() {
+                            crate::features::companion::pin(target, cx);
+                        }
+                    }),
+            )
             .item(
                 PopupMenuItem::new(if pinned {
                     language::text(cx, "workspace.tabs.unpin")
