@@ -19,6 +19,7 @@ mod browser;
 mod bug_report;
 mod changelog;
 mod claude;
+mod connection;
 mod devices;
 mod diagnostics;
 mod events;
@@ -38,6 +39,7 @@ mod navigation;
 mod notifications;
 mod packages;
 mod pages;
+pub(crate) use pages::request_mcp_registration;
 mod previews;
 mod reading_desk;
 mod remote;
@@ -60,6 +62,14 @@ pub use events::SettingsEvent;
 pub use snapshot::npm_name;
 
 use navigation::SettingsPage;
+
+#[derive(Clone, Copy, PartialEq)]
+enum McpBlock {
+    Servers,
+    Register,
+    Connectors,
+    Permissions,
+}
 use snapshot::Snapshot;
 
 /// Interactive settings tests mount the real controls and subscriptions but
@@ -70,6 +80,7 @@ pub(crate) struct InertSettingsProbes;
 impl Global for InertSettingsProbes {}
 
 pub struct SettingsView {
+    mcp_jump: Option<(McpBlock, ScrollAnchor)>,
     cwd: PathBuf,
     /// Live tab placement, read from the workspace each frame; local changes
     /// are forwarded immediately through events.
@@ -258,6 +269,13 @@ impl SettingsView {
         let setup_sub = cx.subscribe(&setup, |_, _, event, cx| {
             cx.emit(SettingsEvent::Setup(event.clone()));
         });
+        cx.observe_global::<McpRegistered>(|view, cx| {
+            if view.page == SettingsPage::IntegrationsMcp {
+                view.body_scroll.scroll_to_item(0);
+            }
+            view.reload(cx);
+        })
+        .detach();
         let mut this = Self {
             cwd,
             tab_layout,
@@ -267,6 +285,7 @@ impl SettingsView {
             layout_profiles,
             page: SettingsPage::default(),
             body_scroll: ScrollHandle::new(),
+            mcp_jump: None,
             settings_search,
             _settings_search: settings_search_subscription,
             shortcut_search,
@@ -464,8 +483,13 @@ impl SettingsView {
         self.navigate_to(SettingsPage::IntegrationsMusic, cx);
     }
 
+    pub(crate) fn show_dot(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::GentleDot, cx);
+    }
+
     /// Reuse a single navigation path for the sidebar, compact picker and search.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.mcp_jump = None;
         self.compact_categories_open = false;
         self.keymap.cancel_capture();
         if self.page != page {
@@ -552,3 +576,43 @@ impl SettingsView {
         self.start_load(!shell_updates, refresh_updates, cx);
     }
 }
+
+struct McpChanges {
+    generation: u64,
+    started: std::collections::HashSet<String>,
+}
+impl Global for McpChanges {}
+
+pub(crate) fn mcp_generation(cx: &App) -> u64 {
+    cx.try_global::<McpChanges>()
+        .map_or(0, |changes| changes.generation)
+}
+
+// A restored pane can follow an agent that predates its binding to Dot.
+// Only a real launch, not an attachment, picks up the new configuration.
+pub(crate) fn dot_agent_started(id: &str, generation: u64, cx: &mut App) {
+    if generation != 0 && generation == mcp_generation(cx) {
+        cx.global_mut::<McpChanges>().started.insert(id.into());
+    }
+}
+
+pub(crate) fn dot_agent_current(id: &str, cx: &App) -> bool {
+    cx.try_global::<McpChanges>()
+        .is_none_or(|changes| changes.started.contains(id))
+}
+
+pub(crate) fn finish_mcp(success: bool, registering: bool, cx: &mut App) {
+    if !success {
+        return;
+    }
+    cx.set_global(McpChanges {
+        generation: mcp_generation(cx).wrapping_add(1),
+        started: Default::default(),
+    });
+    if registering {
+        cx.set_global(McpRegistered);
+    }
+}
+
+struct McpRegistered;
+impl Global for McpRegistered {}

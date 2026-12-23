@@ -148,3 +148,82 @@ fn status_block(status: &ShellStatus, cx: &App) -> Div {
                 .map(|(label, value)| row(label, value)),
         )
 }
+
+pub(super) fn gentle_dot(cx: &mut Context<SettingsView>) -> Div {
+    use super::super::layout::{Tone, note, section_described, setting, switch};
+    use super::super::{McpBlock, navigation::SettingsPage};
+    use crate::features::companion;
+    use language::text;
+    let Some(dot) = companion::preferences(cx) else {
+        return v_flex();
+    };
+    let mut page = section(IconName::Sparkles, text(cx, "dot.window"))
+        .child(div().pb_3().child(dot.modes))
+        .child(setting(text(cx, "dot.style"), None, dot.styles))
+        .child(setting(
+            text(cx, "dot.privacy"),
+            Some(text(cx, "dot.privacyHelp").into()),
+            switch("dot-privacy", dot.private, |on, _, cx| {
+                companion::presentation(*on, cx)
+            }),
+        ))
+        .child(setting(
+            text(cx, "dot.avatar"),
+            Some(text(cx, "dot.limits").into()),
+            dot.avatar,
+        ));
+    if dot.private {
+        page = page.child(note(Tone::Info, text(cx, "dot.hidden")));
+    }
+    if dot.failed {
+        page = page.child(note(Tone::Danger, text(cx, "dot.error")));
+    }
+    let mut links = h_flex().gap_2().flex_wrap();
+    for (id, label, block) in [
+        ("dot-link-servers", "dot.link_servers", McpBlock::Servers),
+        (
+            "dot-link-connectors",
+            "dot.link_connectors",
+            McpBlock::Connectors,
+        ),
+        (
+            "dot-link-permissions",
+            "dot.link_permissions",
+            McpBlock::Permissions,
+        ),
+    ] {
+        links = links.child(
+            ActionButton::new(id)
+                .debug_selector(move || id.to_owned())
+                .small()
+                .secondary()
+                .label(text(cx, label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.navigate_to(SettingsPage::IntegrationsMcp, cx);
+                    this.mcp_jump =
+                        Some((block, ScrollAnchor::for_handle(this.body_scroll.clone())));
+                })),
+        );
+    }
+    v_flex()
+        .gap_3()
+        .child(links)
+        .child(page)
+        .child(
+            section_described(
+                IconName::Sparkles,
+                text(cx, "dot.memory"),
+                text(cx, "dot.memory_help"),
+            )
+            .child(companion::memory::Settings)
+            .child(crate::features::bots::dot_roster_settings(cx)),
+        )
+        .child(
+            section_described(
+                IconName::Shield,
+                text(cx, "dot.permissions"),
+                text(cx, "dot.permissions_help"),
+            )
+            .child(companion::permissions::settings(cx)),
+        )
+}

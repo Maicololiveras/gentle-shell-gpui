@@ -24,7 +24,11 @@ pub struct Snapshot {
     pub extensions: Vec<String>,
     pub sign_ins: Vec<(String, String)>,
     pub custom_providers: Vec<String>,
-    pub mcp_servers: Vec<String>,
+    pub enabled_mcp_servers: Vec<String>,
+    pub disabled_mcp_servers: Vec<String>,
+    pub local_mcp_servers: Vec<String>,
+    pub mcp_unreadable: bool,
+    pub(super) oauth_mcp_servers: std::collections::BTreeMap<String, super::connection::Endpoint>,
     pub permission_mode: Option<String>,
     pub persona: Option<String>,
     pub active_profile: Option<String>,
@@ -139,6 +143,35 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         v.and_then(|v| v[field].as_object().map(|o| o.keys().cloned().collect()))
             .unwrap_or_default()
     };
+    let mut enabled_mcp_servers = Vec::new();
+    let mut disabled_mcp_servers = Vec::new();
+    let mut oauth_mcp_servers = std::collections::BTreeMap::new();
+    let mut local_mcp_servers = Vec::new();
+    let entries = super::connection::servers(&agent.join("mcp.json"));
+    let mcp_unreadable = entries.is_err();
+    if let Ok(Value::Object(servers)) = entries {
+        for (name, server) in &servers {
+            if server["command"]
+                .as_str()
+                .is_some_and(|cmd| !cmd.trim().is_empty())
+            {
+                local_mcp_servers.push(name.clone());
+            }
+            if server["enabled"] == false {
+                disabled_mcp_servers.push(name.clone());
+            } else {
+                enabled_mcp_servers.push(name.clone());
+                if server.get("command").is_none()
+                    && server.get("enabled").is_none_or(|flag| flag == true)
+                    && let Some(endpoint) = server["url"]
+                        .as_str()
+                        .and_then(|url| super::connection::Endpoint::new(name, url))
+                {
+                    oauth_mcp_servers.insert(name.clone(), endpoint);
+                }
+            }
+        }
+    }
     let profiles_file = read_json(&config.join("profiles.json"));
     let persona = read_json(&cwd.join(".pi").join("gentle-ai").join("persona.json"))
         .or_else(|| read_json(&config.join("persona.json")))
@@ -176,7 +209,11 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
             .collect(),
         sign_ins,
         custom_providers: keys(read_json(&agent.join("models.json")), "providers"),
-        mcp_servers: keys(read_json(&agent.join("mcp.json")), "mcpServers"),
+        enabled_mcp_servers,
+        disabled_mcp_servers,
+        local_mcp_servers,
+        mcp_unreadable,
+        oauth_mcp_servers,
         permission_mode: read_json(&config.join("permission-mode.json"))
             .and_then(|v| str_of(&v["mode"])),
         persona,
@@ -331,8 +368,32 @@ mod tests {
         )
         .unwrap();
         save_bridge_plan(&agent, "max").unwrap();
+        assert!(!read_snapshot(&agent, &config, &root).mcp_unreadable);
+        std::fs::write(agent.join("mcp.json"), "{").unwrap();
+        assert!(read_snapshot(&agent, &config, &root).mcp_unreadable);
+        std::fs::write(agent.join("mcp.json"), r#"{"mcpServers":{"broken":null}}"#).unwrap();
+        let malformed = read_snapshot(&agent, &config, &root);
+        assert!(malformed.mcp_unreadable);
+        assert!(malformed.enabled_mcp_servers.is_empty());
+        std::fs::write(
+            agent.join("mcp.json"),
+            r#"{"mcpServers":{"calendar":{"enabled":false,"url":"https://example.invalid/calendar"},"mail":{"enabled":true,"url":"https://example.invalid/mail"},"drive":{"command":"fixture"},"port":{"url":"https://example.invalid:8443/mcp"},"query":{"url":"https://example.invalid/?test"},"fragment":{"url":"https://example.invalid/#test"}}}"#,
+        )
+        .unwrap();
 
         let s = read_snapshot(&agent, &config, &root);
+        assert_eq!(s.disabled_mcp_servers, ["calendar"]);
+        assert_eq!(s.local_mcp_servers, ["drive"]);
+        assert_eq!(
+            s.oauth_mcp_servers
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["mail"]
+        );
+        let mut enabled = s.enabled_mcp_servers;
+        enabled.sort();
+        assert_eq!(enabled, ["drive", "fragment", "mail", "port", "query"]);
         assert_eq!(
             s.default_model.as_deref(),
             Some("claude-bridge/claude-opus-5-5")

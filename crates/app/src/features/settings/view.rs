@@ -20,6 +20,13 @@ impl Render for SettingsView {
         let compact = window.viewport_size().width < rems(820. / 16.).to_pixels(window.rem_size());
         let page = self.page;
         let body = self.render_page(page, self.snapshot.as_ref(), cx);
+        // A cold open shows a loading placeholder until the MCP sections mount.
+        if self.snapshot.is_some()
+            && let Some((_, anchor)) = self.mcp_jump.take()
+        {
+            anchor.scroll_to(window, cx);
+            cx.notify();
+        }
         let (backdrop, panel) = ui::workspace_screen(Some(960.));
         backdrop.occlude().child(ui::pop_in(
             "settings-screen",
