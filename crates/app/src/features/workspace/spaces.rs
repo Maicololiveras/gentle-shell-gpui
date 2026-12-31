@@ -773,6 +773,66 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_is_opt_in_and_reuses_the_same_editor(cx: &mut TestAppContext) {
+        let data = Folder::new("dot-opt-in");
+        let project = Folder::new("other-project");
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            ws.show_launch(None, None, window, cx);
+            assert!(ws.home.is_some() && ws.overlay.is_none());
+            assert!(!data.0.join("dot-workspace").exists());
+            assert!(ws.dot.is_none());
+            ws.open_dot_in(&data.0, window, cx).unwrap();
+            let pane = ws.focused_pane().unwrap();
+            let editor = ws.pane_agent(pane, cx).unwrap();
+            let composer = editor.read(cx).composer();
+            composer.update(cx, |state, cx| {
+                state.set_value("unsent Dot draft", window, cx)
+            });
+            let other = ws.workspace_at(project.0.clone(), cx);
+            ws.open_workspace_tab(other, PaneKind::Agent, window, cx);
+            let project_pane = ws.focused_pane().unwrap();
+            assert_ne!(project_pane, pane);
+            let project_editor = ws.pane_agent(project_pane, cx).unwrap();
+            let draft = project_editor.read(cx).composer();
+            draft.update(cx, |state, cx| state.set_value("project draft", window, cx));
+            ws.open_dot_in(&data.0, window, cx).unwrap();
+            assert_eq!(ws.focused_pane(), Some(pane));
+            assert_eq!(ws.pane_agent(pane, cx), Some(editor));
+            assert_eq!(composer.read(cx).value().to_string(), "unsent Dot draft");
+            ws.switch_workspace(other, window, cx);
+            assert_eq!(ws.focused_pane(), Some(project_pane));
+            assert_eq!(draft.read(cx).value().to_string(), "project draft");
+            // Without the live binding there's no proof before the first send.
+            ws.dot = None;
+            assert!(ws.open_dot_in(&data.0, window, cx).is_none());
+            assert_eq!(ws.focused_pane(), Some(project_pane));
+            assert_eq!(draft.read(cx).value().to_string(), "project draft");
+            std::fs::remove_dir(data.0.join("dot-workspace")).unwrap();
+            assert_eq!(ws.spaces.len(), 2);
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_invalid_identity_never_adopts_the_focused_project(cx: &mut TestAppContext) {
+        let data = Folder::new("dot-invalid");
+        let project = Folder::new("dot-workspace");
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            let other = ws.workspace_at(project.0.clone(), cx);
+            ws.open_workspace_tab(other, PaneKind::Agent, window, cx);
+            let before = ws.focused_pane().unwrap();
+            let bookmark = data.0.join("dot-assistant.json");
+            std::fs::write(&bookmark, b"invalid").unwrap();
+            assert!(ws.open_dot_in(&data.0, window, cx).is_none());
+            assert_eq!(ws.focused_pane(), Some(before));
+            assert_eq!(ws.spaces.len(), 1);
+            assert_eq!(std::fs::read(&bookmark).unwrap(), b"invalid");
+            std::fs::remove_file(bookmark).unwrap();
+        });
+    }
+
     /// A new tab in the empty state has no folder, so the explorer opens and
     /// nothing is created.
     #[gpui::test]

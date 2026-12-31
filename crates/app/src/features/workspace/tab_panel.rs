@@ -1427,6 +1427,8 @@ pub(super) mod tests {
             handle
                 .update(cx, |_, window, cx| {
                     let workspace = cx.new(|cx| Workspace {
+                        #[cfg(windows)]
+                        dot: None,
                         spaces,
                         current,
                         panes: HashMap::new(),

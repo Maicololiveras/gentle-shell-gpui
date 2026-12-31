@@ -1456,6 +1456,8 @@ pub(super) mod tests {
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Workspace {
+                    #[cfg(windows)]
+                    dot: None,
                     spaces: vec![
                         Space::new("A".into(), std::env::temp_dir()),
                         Space::new("B".into(), std::env::temp_dir()),
@@ -4448,6 +4450,8 @@ done"#;
                     .new(|cx| crate::features::files::FileTreeView::new(root.clone(), window, cx));
                 cx.new(|cx| {
                     let mut ws = Workspace {
+                        #[cfg(windows)]
+                        dot: None,
                         spaces: vec![Space::new("A".into(), root.clone())],
                         current: 0,
                         panes: HashMap::new(),
