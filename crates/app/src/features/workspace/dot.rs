@@ -1,4 +1,4 @@
-//! The palette command owns one local editor. The native workspace snapshot
+//! The palette and sidebar share one local editor. The native workspace snapshot
 //! resumes it; the bookmark is only a check, never a path to launch.
 use super::{PaneId, PaneKind, PaneTree, TabState, Workspace};
 use crate::shared::themes;
@@ -63,6 +63,14 @@ fn fingerprint(root: &Path, file: &Path, live_id: Option<&str>) -> Option<Finger
     digest.update([0]);
     digest.update(id.as_bytes());
     Some(digest.finalize().into())
+}
+
+pub(super) fn root_in(data: &Path) -> Option<PathBuf> {
+    if !data.is_absolute() {
+        return None;
+    }
+    // Never resolve a redirected dot-workspace as the expected location.
+    Some(dunce::canonicalize(data).ok()?.join("dot-workspace"))
 }
 
 fn bookmark(root: &Path) -> PathBuf {
@@ -150,10 +158,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<()> {
-        if !data.is_absolute() {
-            return None;
-        }
-        let root = dunce::canonicalize(data).ok()?.join("dot-workspace");
+        let root = root_in(data)?;
+        // The app directory may not have existed when the navigator was built.
+        self.tab_list.dot_root = Some(root.clone());
         if crate::features::backend::for_tab(&root) != Backend::Local {
             return None;
         }

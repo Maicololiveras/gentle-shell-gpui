@@ -2244,6 +2244,7 @@
   "workspace.sidebar.hide_tool": "Ocultar la herramienta",
   "workspace.sidebar.new_agent_or_terminal": "Agente o terminal nuevo en este espacio de trabajo",
   "workspace.sidebar.new_agent_or_terminal_short": "Agente o terminal nuevo",
+  "workspace.sidebar.dot": "gentle-dot",
   "workspace.sidebar.no_match": "Ningún espacio de trabajo o sesión coincide",
   "workspace.sidebar.no_sessions": "Todavía no hay sesiones",
   "workspace.sidebar.detached": "desacoplada",

@@ -2244,6 +2244,7 @@
   "workspace.sidebar.hide_tool": "Hide tool",
   "workspace.sidebar.new_agent_or_terminal": "New agent or terminal in this workspace",
   "workspace.sidebar.new_agent_or_terminal_short": "New agent or terminal",
+  "workspace.sidebar.dot": "gentle-dot",
   "workspace.sidebar.no_match": "No matching workspaces or sessions",
   "workspace.sidebar.no_sessions": "No sessions yet",
   "workspace.sidebar.detached": "detached",

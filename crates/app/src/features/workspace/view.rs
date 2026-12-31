@@ -150,7 +150,7 @@ impl Workspace {
     fn elsewhere_activity(&self, cx: &App) -> Activity {
         let mut total = Activity::default();
         for (index, space) in self.spaces.iter().enumerate() {
-            if index != self.current {
+            if index != self.current && self.project_space(index).is_some() {
                 let activity = self.space_activity(space, cx);
                 total.working += activity.working;
                 total.needs_you += activity.needs_you;
@@ -169,7 +169,7 @@ impl Workspace {
 
     /// The workspace and machine selector stays available with no workspace open.
     pub(super) fn render_workspace_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let space = self.space();
+        let space = self.project_space(self.current);
         let name = space.map_or_else(
             || language::text(cx, "workspace.chip.empty"),
             |space| space.name.clone(),

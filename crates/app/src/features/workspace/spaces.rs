@@ -252,6 +252,10 @@ impl Workspace {
     ) {
         let order = self.workspace_sidebar_order();
         let Some(at) = order.iter().position(|&index| index == self.current) else {
+            // Dot sits above the project list, outside its wraparound order.
+            if let Some(&index) = if forward { order.first() } else { order.last() } {
+                self.switch_workspace(index, window, cx);
+            }
             return;
         };
         let all = vec![true; order.len()];
@@ -263,11 +267,11 @@ impl Workspace {
     /// Workspace indexes in the order the sidebar draws them: a project
     /// group's members together, at its first member's place.
     pub(super) fn workspace_sidebar_order(&self) -> Vec<usize> {
-        gentle_core::workspaces::sidebar_order(
-            self.spaces
-                .iter()
-                .map(|space| space.project_group.as_deref()),
-        )
+        self.sidebar_project_sections()
+            .iter()
+            .flat_map(|section| section.visible_members(&[], true))
+            .copied()
+            .collect()
     }
 
     /// Workspace `n` (1-based) in sidebar order; 9 is the last one. Nothing
@@ -616,6 +620,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Drag targets use the drawn order. Restore omitted slots before
+        // remapping selection, closed tabs and the persisted workspace list.
+        let mut complete;
+        let order = if order.len() < self.spaces.len() {
+            complete = order.to_vec();
+            let mut drawn = vec![false; self.spaces.len()];
+            for &index in order {
+                drawn[index] = true;
+            }
+            for (index, visible) in drawn.into_iter().enumerate() {
+                if !visible {
+                    complete.insert(index, index);
+                }
+            }
+            complete.as_slice()
+        } else {
+            order
+        };
         self.close_popups(window, cx);
         let remap = gentle_core::workspaces::workspace_index_remap(order);
 
