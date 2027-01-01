@@ -1,0 +1,61 @@
+name: Dot 1815 Windows lab
+on:
+  push:
+    branches: [lab/dot-1815-windows-v020]
+permissions:
+  contents: read
+concurrency:
+  group: dot-1815-windows-v020-lab
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  windows:
+    if: github.repository == 'Maicololiveras/gentle-shell-gpui'
+    name: ${{ matrix.check }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, test, build]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - if: matrix.check == 'lint'
+        run: cargo fmt --all -- --check
+      - if: matrix.check == 'lint'
+        run: node scripts/check-locales.mjs
+      - if: matrix.check == 'lint'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: matrix.check == 'lint'
+        run: cargo clippy -p gentle-shell-gpui --all-targets --locked --features driver -- -D warnings
+      - if: matrix.check == 'test'
+        run: cargo test --workspace --locked --no-fail-fast
+      - if: matrix.check == 'build'
+        run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server
+      - name: Record executable digests
+        if: matrix.check == 'build'
+        shell: pwsh
+        working-directory: target/debug
+        run: |
+          $files = 'gentle-shell-gpui.exe', 'gentle-shell-server.exe'
+          Get-FileHash -Algorithm SHA256 -LiteralPath $files |
+            ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
+            Set-Content -Encoding ascii SHA256SUMS
+      - if: matrix.check == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dot-windows-${{ github.sha }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/debug/gentle-shell-gpui.exe
+            target/debug/gentle-shell-server.exe
+            target/debug/SHA256SUMS
