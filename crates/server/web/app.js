@@ -294,7 +294,17 @@ function openEvents() {
         state.tried = true;
         refreshWorkspaceReturnAgent();
         showBanner();
+        if (dotLaunch && workspaceCreationHost && workspaceCreationHost.sessionsKnown !== false) {
+          dotLaunch = false;
+          const href = dotAddress();
+          if (href && !location.hash && !sheetOpen && !screen.querySelector('textarea')?.value) {
+            history.pushState(null, '', href);
+            route();
+            return;
+          }
+        }
         view?.machines?.(list);
+        drawDotOrb();
       },
       // What was just told, once: nothing repeats it.
       messages(list) {
@@ -309,6 +319,7 @@ function openEvents() {
       showBanner();
       // What is on screen is the last the host said: redraw it dimmed and still.
       if (changed && state.machines) view?.machines?.(state.machines);
+      if (changed) drawDotOrb();
     },
   );
 }
@@ -1244,6 +1255,65 @@ export function routeParts(hash) {
 const workspaceRoute = (parts) => parts[0] === 'spaces' && ['saved', 'folder'].includes(parts[1]) &&
   (parts.length === 4 || parts.length === 5) && parts[3].startsWith('@');
 
+// Never infer identity from a title, path or focused project.
+function dotAddress() {
+  const host = hostMachine();
+  if (isStale() || host?.status !== 'connected' || host.sessionsKnown === false) return null;
+  const matches = host.sessions?.filter(s => s.dot === true && s.id);
+  return matches?.length === 1 ? sessionHref(host.id, matches[0].id) : null;
+}
+
+let dotOrb;
+let dotLaunch = true;
+const dotText = (en, es) => botLang === 'es' ? es : en;
+
+function drawDotOrb() {
+  const href = dotAddress();
+  if (dotOrb?.getAttribute('href') === href && dotOrb.parentNode === screen && !view?.session) return;
+  dotOrb?.remove();
+  dotOrb = null;
+  if (!href || view?.session) return;
+  dotOrb = h('a', { class: 'dot-orb', href, 'aria-label': dotText('Open Gentle Dot', 'Abrir Gentle Dot') },
+    h('span', { 'aria-hidden': 'true' }, '••'));
+  screen.append(dotOrb);
+}
+
+function dotInvitation(box) {
+  const preference = 'gentle-dot.push.dismissed';
+  try { if (localStorage.getItem(preference)) return; } catch { /* storage disabled */ }
+  const close = h('button', { type: 'button', onclick: () => {
+    try { localStorage.setItem(preference, '1'); } catch { /* storage disabled */ }
+    box.hidden = true;
+  } }, dotText('Not now', 'Ahora no'));
+  const show = (message, action) => {
+    box.hidden = false;
+    box.replaceChildren(h('span', { role: 'status' }, message), ...(action ? [action, close] : [close]));
+  };
+  const blocked = () => show(dotText('Allow notifications in site settings.', 'Permite las notificaciones en los ajustes del sitio.'));
+  if (!pushReady()) {
+    show(dotText('For alerts, use HTTPS. On iPhone, add this app to the Home Screen.', 'Usa HTTPS para recibir avisos. En iPhone, agrega la app a la pantalla de inicio.'));
+    return;
+  }
+  const offer = () => {
+    const button = h('button', { class: 'dot-enable', type: 'button', onclick: async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await pushOn();
+        box.hidden = true;
+      } catch {
+        if (Notification.permission === 'denied') blocked();
+        else if (Notification.permission === 'default') box.hidden = true;
+        else show(dotText('Could not connect. Retry in Settings.', 'No se pudo conectar. Vuelve a intentarlo desde Ajustes.'));
+      }
+    } }, dotText('Enable notifications', 'Activar notificaciones'));
+    show(dotText('Alerts for all sessions. Dot hides message text.', 'Avisos de todas las sesiones. Dot oculta el texto del chat.'), button);
+  };
+  if (Notification.permission === 'denied') blocked();
+  else if (Notification.permission === 'default') offer();
+  else pushStatus().then(status => { if (!status.subscribed) offer(); }).catch(() => {});
+}
+
 function route(acknowledgedWorkspace) {
   if (workspaceReturnAgent && location.hash !== workspaceReturnAgent.backHref &&
     location.hash !== sessionHref(workspaceReturnAgent.machine, workspaceReturnAgent.session.id)) workspaceReturnAgent = null;
@@ -1283,7 +1353,9 @@ function route(acknowledgedWorkspace) {
   screen.setAttribute('lang', lang);
   showBanner();
   if (!view.focusReturn?.() && !firstRoute) screen.querySelector('h1')?.focus();
+  if (!firstRoute || location.hash) dotLaunch = false;
   firstRoute = false;
+  drawDotOrb();
   const scroll = was?.scroll && screen.querySelector('.scroll');
   if (scroll) scroll.scrollTop = was.scroll;
 }
@@ -4528,11 +4600,14 @@ export function conversation(machineId, sessionId) {
     h('div', { class: 'ft' }, attachButton, pasteButton(attach, (why) => { sendError.textContent = why; }), chips, more, act)), sendError, picker);
 
   const detailsButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('details_label'), onclick: showDetails }, icon('more'));
+  const dotPrompt = h('aside', { class: 'dot-prompt', hidden: true });
+  const dotQuestions = h('aside', { class: 'dot-prompt', hidden: true, 'aria-live': 'polite' });
+  let dotActive = false;
   mount.replaceChildren(
     h('header', { class: 'convhead' }, backLink(), h('div', { class: 'tw' }, title, machineChip), detailsButton),
     strip,
     h('main', {},
-      tx, ended, asks, todoBar, h('div', { class: 'stopwrap' }, stopError), queued, form),
+      dotPrompt, dotQuestions, tx, ended, asks, todoBar, h('div', { class: 'stopwrap' }, stopError), queued, form),
   );
   tx.append(h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…'));
   // Where the reader left the transcript: at its end (c.stick) or `gap` px
@@ -4889,7 +4964,25 @@ export function conversation(machineId, sessionId) {
 
   function drawHeader() {
     const { machine, session } = meta();
-    const name = session?.title?.trim() || basename(session?.cwd) || 'Session';
+    const dot = dotAddress() === sessionHref(machineId, sessionId);
+    if (dot && !dotActive) dotInvitation(dotPrompt);
+    if (!dot) dotPrompt.hidden = true;
+    dotActive = dot;
+    // Open the live question in its own session. Its normal answer controls
+    // retain the exact request ID and receive resolution from other devices.
+    const pending = dot ? machine.sessions.filter(s => s.dotFollowed === true && s.id !== sessionId
+      && s.question?.id && s.center?.state === 'needs_you') : [];
+    const first = pending.sort((a, b) => a.center.number - b.center.number)[0];
+    dotQuestions.hidden = !first;
+    if (!first) dotQuestions.replaceChildren();
+    else {
+      const href = sessionHref(machineId, first.id);
+      if (dotQuestions.firstChild?.getAttribute('href') !== href) {
+        dotQuestions.replaceChildren(h('a', { class: 'btn sec dot-question', href },
+          dotText('Review a pending question', 'Revisar una pregunta pendiente')));
+      }
+    }
+    const name = dot ? 'Gentle Dot' : session?.title?.trim() || basename(session?.cwd) || 'Session';
     title.textContent = name;
     title.title = name;
     document.title = `${name} · Gentle Shell`;

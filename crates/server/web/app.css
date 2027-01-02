@@ -146,6 +146,20 @@ code, pre, .mono { font-family: var(--mono) }
   margin: 0 auto;
 }
 .screen { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.dot-orb {
+  position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(94px + env(safe-area-inset-bottom));
+  width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%;
+  background: var(--bg); border: 2px solid var(--petal); color: var(--petal); font-size: 22px;
+  letter-spacing: .1em; text-decoration: none; box-shadow: 0 4px 14px #0004;
+}
+.dot-prompt {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px var(--gutter);
+  background: var(--panel); color: var(--fg); font-size: .875rem; max-height: 30dvh; overflow: auto;
+}
+.dot-prompt span { flex: 1 1 180px }
+.dot-prompt button { min-height: 44px; padding-inline: 10px; border-radius: var(--row-radius) }
+.dot-prompt .dot-enable { color: var(--bg); background: var(--petal); font-weight: 650 }
+.dot-orb:focus-visible, .dot-prompt button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px }
 .screen > main { flex: 1; min-height: 0; display: flex; flex-direction: column }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 var(--gap) var(--section) }
 .loading { padding: var(--section); color: var(--muted); display: flex; gap: var(--gap); align-items: center }

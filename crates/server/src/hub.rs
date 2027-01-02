@@ -40,6 +40,7 @@ use crate::paths::Paths;
 pub mod agents;
 pub mod center;
 pub mod details;
+pub(crate) mod dot;
 pub mod letters;
 pub mod recent;
 
@@ -196,7 +197,12 @@ impl Seen {
     }
 
     /// The phone's entry for it (`/api/events`).
+    #[cfg(test)]
     fn to_json(&self, id: &str, name: &str, host: bool) -> Value {
+        self.phone(id, name, host, None)
+    }
+
+    fn phone(&self, id: &str, name: &str, host: bool, bookmark: Option<&dot::Bookmark>) -> Value {
         let reached = self.status == Status::Connected;
         let sessions: Vec<Value> = self
             .sessions
@@ -217,6 +223,17 @@ impl Seen {
                     "error": session.error,
                     "restored": session.restored,
                 });
+                if reached
+                    && bookmark.is_some_and(|mark| {
+                        mark.matches(
+                            host,
+                            Path::new(session.cwd.as_deref().unwrap_or_default()),
+                            session.session_file.as_deref(),
+                        )
+                    })
+                {
+                    entry["dot"] = json!(true);
+                }
                 if session.hibernated {
                     entry["hibernated"] = json!(true);
                 }
@@ -478,6 +495,9 @@ impl Hub {
     /// Every machine, as `/api/events`' `machines` says them.
     pub fn machines(&self) -> Value {
         // Out of the lock: it may run `tailscale status` and `hostname`.
+        let bookmark = dot::Bookmark::load();
+        // Do not read application files while holding the hub locks.
+        let watches = bookmark.as_ref().and_then(dot::Bookmark::watches);
         let this_name = self.name.get_or_init(host_name);
         let links = self.links.lock().unwrap();
         let mut list: Vec<Value> = links
@@ -490,7 +510,26 @@ impl Hub {
                 } else {
                     link.name.lock().unwrap().clone()
                 };
-                link.seen.lock().unwrap().to_json(&link.id, &name, this)
+                let seen = link.seen.lock().unwrap();
+                let mut machine = seen.phone(&link.id, &name, this, bookmark.as_ref());
+                if this
+                    && seen.sessions_known
+                    && seen.status == Status::Connected
+                    && let Some(book) = &watches
+                    && let Some(rows) = machine["sessions"].as_array_mut()
+                {
+                    for (row, session) in rows.iter_mut().zip(&seen.sessions) {
+                        if row["dot"] != true
+                            && session
+                                .session_file
+                                .as_deref()
+                                .is_some_and(|file| book.contains(dot::digest(file)))
+                        {
+                            row["dotFollowed"] = json!(true);
+                        }
+                    }
+                }
+                machine
             })
             .collect();
         center::arrange(&mut list);
@@ -1665,6 +1704,21 @@ mod tests {
         assert_eq!(named(Some("bee"), unasked), "bee");
         assert_eq!(named(None, || Some("gentleman".into())), "gentleman");
         assert_eq!(named(None, || None), "This machine");
+    }
+
+    #[test]
+    fn dot_phone_requires_the_local_bookmarked_conversation() {
+        let root = Path::new("app/dot-workspace");
+        let mark = dot::Bookmark::new(root.to_owned(), dot::digest("session.jsonl"));
+        assert!(mark.matches(true, root, Some("session.jsonl")));
+        assert!(!mark.matches(false, root, Some("session.jsonl")));
+        assert!(!mark.matches(true, root, Some("other.jsonl")));
+        assert!(!mark.matches(
+            true,
+            Path::new("elsewhere/dot-workspace"),
+            Some("session.jsonl")
+        ));
+        assert!(!mark.matches(true, root, None));
     }
 
     #[test]

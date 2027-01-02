@@ -2789,6 +2789,118 @@ test('Command center: a session’s latest action supersedes the restored hint a
   assert.match(textOf(ofClass(root, 'center-box')[0]), /studio Not reachable/i);
 });
 
+const phoneDot = { id: 'd', dot: true, title: 'Sensitive', cwd: '/private', state: 'idle', center: { state: 'idle' } };
+
+test('mobile Dot removes resolved questions and does not redirect to untracked sessions', async (t) => {
+  const v = await phoneViews(t, 'en-x-dot-expired');
+  const feed = (...sessions) => v.sources[0].fire('machines', [studio([phoneDot, ...sessions])]);
+  const pending = { ...asks('a', 1, { id: 'qa' }), dotFollowed: true };
+  feed(pending);
+  assert.equal(ofClass(v.root, 'dot-question').length, 1);
+  feed(doing('a', 'working'), asks('b', 1, { id: 'qb' }));
+  assert.equal(ofClass(v.root, 'dot-question').length, 0);
+  feed(pending, { ...phoneDot, id: 'other' });
+  assert.equal(ofClass(v.root, 'dot-question').length, 0);
+});
+
+test('mobile Dot routes only a followed question to its originating session', async (t) => {
+  const posts = [];
+  const v = await phoneViews(t, 'en-x-dot-follow', (path, init) => {
+    if (init?.body) posts.push([path, JSON.parse(init.body)]);
+    return answer(path === 'api/workspaces' ? { workspaces: [] } : {});
+  });
+  const feed = (...sessions) => v.sources[0].fire('machines', [studio([phoneDot, ...sessions])]);
+  const watched = { ...asks('a', 2, { id: 'qa' }), dotFollowed: true };
+  feed(asks('b', 1, { id: 'qb' }), watched);
+  const [notice] = ofClass(v.root, 'dot-question');
+  assert.ok(notice);
+  assert.equal(notice.getAttribute('href'), '#/s/m/a');
+  assert.doesNotMatch(notice.textContent, /Which|Talk a/);
+  assert.deepEqual(answersOf(posts), []);
+  await v.follow(notice);
+  const stream = v.sources.at(-1);
+  stream.fire('snapshot', { messages: [], state: {}, questions: [watched.question] });
+  await settle();
+  const blue = byTag(v.root, 'BUTTON').find(b => b.textContent.includes('Blue'));
+  assert.ok(blue);
+  await blue.click();
+  await settle();
+  assert.deepEqual(answersOf(posts), [{ machine: 'm', session: 'a', id: 'qa', value: 'Blue' }]);
+});
+
+test('mobile Dot opens the verified host chat once and keeps a way back', async (t) => {
+  const v = await phoneViews(t, 'en-x-dot');
+  const feed = () => v.sources[0].fire('machines', [studio([phoneDot])]);
+  feed();
+  assert.equal(location.hash, '#/s/m/d');
+  assert.equal(headingOf(v.root), 'Gentle Dot');
+  assert.match(v.root.textContent, /Home Screen/);
+  await v.back();
+  feed();
+  assert.equal(headingOf(v.root), 'Command center');
+  const orb = ofClass(v.root, 'dot-orb')[0];
+  assert.equal(orb.getAttribute('href'), '#/s/m/d');
+  assert.equal(orb.getAttribute('aria-label'), 'Open Gentle Dot');
+  await v.follow(orb);
+  assert.equal(headingOf(v.root), 'Gentle Dot');
+});
+
+test('mobile Dot respects explicit routes and never guesses from names or ambiguous sessions', async (t) => {
+  const v = await phoneViews(t, 'en-x-dot-link', undefined, '#/spaces');
+  const feed = (sessions) => v.sources[0].fire('machines', [studio(sessions)]);
+  feed([{ ...phoneDot, dot: false, cwd: '/dot-workspace', title: 'Gentle Dot' }]);
+  assert.equal(ofClass(v.root, 'dot-orb').length, 0);
+  feed([phoneDot, { ...phoneDot, id: 'b' }]);
+  assert.equal(ofClass(v.root, 'dot-orb').length, 0);
+  feed([phoneDot]);
+  assert.equal(location.hash, '#/spaces');
+  assert.equal(ofClass(v.root, 'dot-orb').length, 1);
+});
+
+test('mobile Dot only requests push on a tap and registers with the paired host', async (t) => {
+  const calls = [];
+  const v = await phoneViews(t, 'en-x-dot-push', (path, init) => {
+    if (path === 'api/workspaces') return answer({ workspaces: [] });
+    assert.equal(path, 'api/push');
+    if (init?.body) calls.push(JSON.parse(init.body));
+    return answer({ key: 'AQID' });
+  });
+  const notification = { permission: 'default', requestPermission: async () => { calls.push('permission'); return 'granted'; } };
+  Object.assign(window, { PushManager: {}, Notification: notification, isSecureContext: true });
+  globalThis.Notification = notification;
+  t.after(() => { delete globalThis.Notification; });
+  navigator.serviceWorker = { ready: Promise.resolve({ pushManager: {
+    getSubscription: async () => null,
+    subscribe: async ({ userVisibleOnly }) => { assert.equal(userVisibleOnly, true); return { toJSON: () => ({ endpoint: 'test' }) }; },
+  } }) };
+  v.sources[0].fire('machines', [studio([phoneDot])]);
+  await nextTurn();
+  assert.deepEqual(calls, []);
+  await ofClass(v.root, 'dot-enable')[0].fire('click');
+  await nextTurn();
+  assert.deepEqual(calls, ['permission', { subscribe: { endpoint: 'test' } }]);
+});
+
+test('mobile Dot leaves ordinary conversation links intact', async (t) => {
+  const v = await phoneViews(t, 'en-x-dot-direct', undefined, '#/s/m/ordinary');
+  v.sources[0].fire('machines', [studio([phoneDot, { ...phoneDot, id: 'ordinary', dot: false, title: 'Other' }])]);
+  assert.equal(location.hash, '#/s/m/ordinary');
+  assert.equal(ofClass(v.root, 'dot-enable').length, 0);
+});
+
+test('mobile Dot respects denied permission', async (t) => {
+  const v = await phoneViews(t, 'en-x-dot-denied');
+  const notification = { permission: 'denied', requestPermission() { assert.fail('unexpected permission request'); } };
+  Object.assign(window, { PushManager: {}, Notification: notification, isSecureContext: true });
+  globalThis.Notification = notification;
+  t.after(() => { delete globalThis.Notification; });
+  navigator.serviceWorker = {};
+  v.sources[0].fire('machines', [studio([phoneDot])]);
+  await nextTurn();
+  assert.match(v.root.textContent, /site settings/i);
+  assert.equal(ofClass(v.root, 'dot-enable').length, 0);
+});
+
 const sessionMachines = () => {
   const now = Date.now();
   return [studio([

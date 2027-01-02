@@ -1,6 +1,6 @@
 // Caches the app shell only, so the installed app opens without the host.
 // Everything under api/ goes straight to the network and is never stored.
-const CACHE = 'gentle-shell-shell-v20';
+const CACHE = 'gentle-shell-shell-v22';
 const SHELL = ['./', 'app.js', 'dom.js', 'rich.js', 'surfaces.js', 'profiles.js', 'sky.js', 'scenes.js', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'badge.png'];
 const scope = new URL('./', self.location.href);
 const shellUrls = new Set(SHELL.map((path) => new URL(path, scope).href));
@@ -69,6 +69,36 @@ function networkFirst(request, key) {
 
 const sessionUrl = (data) => new URL(`./#/s/${encodeURIComponent(data.machine)}/${encodeURIComponent(data.session)}`, scope).href;
 
+// Dot notifications are invitations to open the paired chat. Never forward
+// transcript text, approval IDs or action buttons to the lock screen.
+const dotNotices = new Map([
+  ['waiting', 'A request needs your approval.'],
+  ['question', 'A session needs your answer.'],
+  ['error', 'A task failed.'],
+  ['idle', 'A task finished.'],
+  ['job_done', 'A job finished.'],
+  ['job_failed', 'A job failed.'],
+  ['reply', 'You have a new reply.'],
+  ['reminder', 'A reminder is due.'],
+]);
+
+const dotSpanish = new Map([
+  ['waiting', 'Hay una solicitud de aprobación.'],
+  ['question', 'Una sesión necesita tu respuesta.'],
+  ['error', 'Una tarea falló.'],
+  ['idle', 'Una tarea terminó.'],
+  ['job_done', 'Un proceso terminó.'],
+  ['job_failed', 'Un proceso falló.'],
+  ['reply', 'Tienes una respuesta nueva.'],
+  ['reminder', 'Tienes un recordatorio pendiente.'],
+]);
+
+function dotText(state) {
+  return self.navigator?.language?.split('-')[0] === 'es'
+    ? dotSpanish.get(state) || 'Abre Dot para ver las novedades.'
+    : dotNotices.get(state) || 'Open Dot to see what changed.';
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -77,18 +107,23 @@ self.addEventListener('push', (event) => {
     data = { title: 'Gentle Shell', body: event.data?.text() || '' };
   }
   event.waitUntil((async () => {
-    // Someone reading that session right now needs no notification.
-    if (data.machine && data.session) {
+    const dot = data?.dot === true;
+    if (dot) {
+      const state = dotNotices.has(data.state) ? data.state : 'unknown';
+      data = { dot, state, machine: data.machine, session: data.session };
+    }
+    // A visible reply needs no duplicate alert. Reminders and decisions still matter.
+    if (data.machine && data.session && (!dot || data.state === 'reply')) {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const url = sessionUrl(data);
       if (windows.some((w) => w.focused && w.visibilityState === 'visible' && w.url === url)) return;
     }
     const tag = data.machine && data.session ? `${data.machine}\n${data.session}` : 'gentle-shell';
-    await self.registration.showNotification(data.title || 'Gentle Shell', {
-      body: data.body || '',
-      tag,
-      renotify: data.state === 'waiting',
-      requireInteraction: data.state === 'waiting',
+    await self.registration.showNotification(dot ? 'Gentle Dot' : data.title || 'Gentle Shell', {
+      body: dot ? dotText(data.state) : data.body || '',
+      tag: dot ? `dot\n${tag}\n${data.state}` : tag,
+      renotify: data.state === 'waiting' || (dot && data.state === 'question'),
+      requireInteraction: data.state === 'waiting' || (dot && data.state === 'question'),
       icon: new URL('icon-192.png', scope).href,
       // Android draws the status bar icon from its alpha alone: a white
       // silhouette, never the SVG (a white square).
@@ -102,7 +137,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
   event.notification.close();
-  if ((event.action === 'approve' || event.action === 'deny') && data.machine && data.session && data.question) {
+  if (!data.dot && (event.action === 'approve' || event.action === 'deny') && data.machine && data.session && data.question) {
     event.waitUntil((async () => {
       let failed = '';
       try {

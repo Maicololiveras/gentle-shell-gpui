@@ -482,14 +482,35 @@ enum Delivery {
 /// (`notify.rs`), of what needs its owner, until the hub stops.
 pub fn notify(hub: Arc<Hub>, sender: Arc<Sender>, state: PathBuf) {
     let changes_seen = hub.watch();
-    let mut before = states(&hub.machines());
-    while changes_seen.recv().is_ok() {
-        let after = states(&hub.machines());
+    let initial = hub.machines();
+    let mut before = states(&initial);
+    let mut previous = dot_snapshot(&initial);
+    loop {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+            changes_seen.recv_timeout(std::time::Duration::from_secs(5))
+        {
+            break;
+        }
+        let machines = hub.machines();
+        let after = states(&machines);
+        let current = dot_snapshot(&machines);
         let found = changes(&before, &after);
+        for (key, counts) in &current {
+            if let Some(old) = previous.get(key) {
+                for event in dot_changes(old, counts) {
+                    sender.send_all(&dot_message(key, event), false);
+                }
+            }
+        }
+        if found.is_empty() {
+            previous = current;
+            before = after;
+            continue;
+        }
         // Read as they are now: the owner may have changed them.
         let channels = crate::notify::Channels::load(&state);
         let targets = channels.targets(!sender.store.list().is_empty());
-        if !found.is_empty() && !targets.is_empty() {
+        if !targets.is_empty() {
             // For ntfy's link to the session; read once for them all.
             let tailnet = channels
                 .ntfy
@@ -501,7 +522,10 @@ pub fn notify(hub: Arc<Hub>, sender: Arc<Sender>, state: PathBuf) {
                 let question = (change == Change::NeedsYou)
                     .then(|| hub.confirm_question(&key.0, &key.1))
                     .flatten();
-                let message = message(&key, (title, machine_name), &change, question.as_deref());
+                let message =
+                    private_notice(&current, &previous, &key, &change).unwrap_or_else(|| {
+                        message(&key, (title, machine_name), &change, question.as_deref())
+                    });
                 let urgent = change == Change::NeedsYou;
                 crate::notify::fan_out(&targets, |channel| match channel {
                     NotifyChannel::Push => {
@@ -518,8 +542,96 @@ pub fn notify(hub: Arc<Hub>, sender: Arc<Sender>, state: PathBuf) {
                 });
             }
         }
+        previous = current;
         before = after;
     }
+}
+
+type DotCounts = std::collections::HashMap<(String, String), Value>;
+
+fn private_notice(
+    current: &DotCounts,
+    previous: &DotCounts,
+    key: &(String, String),
+    change: &Change,
+) -> Option<Value> {
+    let verified = current.get(key).or_else(|| previous.get(key))?;
+    let event = match change {
+        Change::NeedsYou => "waiting",
+        Change::Failed => "error",
+        Change::Finished => "reply",
+    };
+    // A previous watch can still redact but cannot authorize navigation.
+    if let Some(destination) = current.get(key).and_then(|v| v.as_str()) {
+        let event = if *change == Change::NeedsYou {
+            "question"
+        } else {
+            event
+        };
+        return Some(dot_message(&(key.0.clone(), destination.to_owned()), event));
+    }
+    if verified.is_null() || verified.is_string() {
+        return Some(json!({"title":"Gentle Shell","body":"Open the app","state":event}));
+    }
+    Some(dot_message(key, event))
+}
+
+fn dot_snapshot(machines: &Value) -> DotCounts {
+    let mut dots = DotCounts::new();
+    for host in machines
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["host"] == true)
+    {
+        let (Some(machine), Some(sessions)) = (host["id"].as_str(), host["sessions"].as_array())
+        else {
+            continue;
+        };
+        let unique = sessions.iter().filter(|s| s["dot"] == true).count() == 1;
+        for session in sessions {
+            let Some(id) = session["id"].as_str() else {
+                continue;
+            };
+            // A directory can restrict disclosure but never authorize a deep link.
+            let protected = session["cwd"].as_str().is_some_and(|cwd| {
+                cwd.rsplit(['/', '\\'])
+                    .find(|s| !s.is_empty())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("dot-workspace"))
+            });
+            let counts = if unique && session["dot"] == true {
+                crate::hub::dot::counts(id).unwrap_or(Value::Bool(false))
+            } else if session["dotFollowed"] == true && unique {
+                sessions
+                    .iter()
+                    .find(|s| s["dot"] == true)
+                    .and_then(|s| s["id"].as_str())
+                    .map_or(Value::Null, |id| json!(id))
+            } else if protected || session["dot"] == true || session["dotFollowed"] == true {
+                Value::Null
+            } else {
+                continue;
+            };
+            dots.insert((machine.to_owned(), id.to_owned()), counts);
+        }
+    }
+    dots
+}
+
+fn dot_changes(old: &Value, new: &Value) -> Vec<&'static str> {
+    // false is a verified session awaiting its first desktop sample.
+    // null is unverified and must never replay a previous conversation.
+    if (!old.is_object() && old != false) || !new.is_object() {
+        return Vec::new();
+    }
+    ["idle", "error", "job_done", "job_failed", "reminder"]
+        .into_iter()
+        .filter(|&k| new[k].as_u64().unwrap_or(0) > old[k].as_u64().unwrap_or(0))
+        .collect()
+}
+
+fn dot_message((machine, session): &(String, String), event: &str) -> Value {
+    json!({"dot":true,"title":"Gentle Dot","body":"Open Dot","state":event,"machine":machine,"session":session})
 }
 
 /// Run [`notify`] on its own thread.
@@ -537,6 +649,85 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dot_phone_alerts_are_discreet_and_only_follow_new_activity() {
+        let key = ("mac".to_string(), "s1".to_string());
+        let old = json!({"idle": 0, "job_done": 1, "job_failed": 0, "reminder": 0});
+        let new = json!({"idle": 1, "job_done": 2, "job_failed": 1, "reminder": 1});
+        assert!(dot_changes(&Value::Null, &old).is_empty());
+        assert_eq!(dot_changes(&Value::Bool(false), &old), ["job_done"]);
+        assert!(dot_changes(&old, &old).is_empty());
+        assert!(dot_changes(&new, &old).is_empty());
+        assert_eq!(
+            dot_changes(&old, &new),
+            ["idle", "job_done", "job_failed", "reminder"]
+        );
+        for event in [
+            "reply",
+            "waiting",
+            "error",
+            "idle",
+            "job_done",
+            "job_failed",
+            "reminder",
+        ] {
+            let body = dot_message(&key, event);
+            assert_eq!(
+                body,
+                json!({"dot":true,"title":"Gentle Dot","body":"Open Dot","state":event,"machine":"mac","session":"s1"})
+            );
+        }
+    }
+
+    #[test]
+    fn dot_phone_routes_followed_questions_to_dot_without_an_answer_action() {
+        let mut list = machines("waiting");
+        list[0]["host"] = json!(true);
+        list[0]["sessions"][0]["dotFollowed"] = json!(true);
+        list[0]["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"d", "dot":true}));
+        let watched = ("mac".to_owned(), "s1".to_owned());
+        let dot = ("mac".to_owned(), "d".to_owned());
+        let snapshot = dot_snapshot(&list);
+        assert_eq!(
+            private_notice(&snapshot, &DotCounts::new(), &watched, &Change::NeedsYou),
+            Some(dot_message(&dot, "question"))
+        );
+        list[0]["sessions"][1]["dot"] = json!(false);
+        let gone = dot_snapshot(&list);
+        assert_eq!(
+            private_notice(&gone, &snapshot, &watched, &Change::NeedsYou),
+            Some(json!({"title":"Gentle Shell","body":"Open the app","state":"waiting"}))
+        );
+    }
+
+    #[test]
+    fn dot_phone_protects_unverified_and_ambiguous_sessions() {
+        let mut list = machines("working");
+        list[0]["host"] = json!(true);
+        list[0]["sessions"][0]["cwd"] = json!("C:\\app\\dot-workspace");
+        let before = states(&list);
+        list[0]["sessions"][0]["state"] = json!("waiting");
+        let (key, change) = changes(&before, &states(&list)).pop().unwrap();
+        let protected = dot_snapshot(&list);
+        assert!(protected[&key].is_null());
+        let alert = private_notice(&protected, &DotCounts::new(), &key, &change).unwrap();
+        assert_eq!(
+            alert,
+            json!({"title":"Gentle Shell", "body":"Open the app", "state":"waiting"})
+        );
+        list[0]["sessions"][0]["dot"] = json!(true);
+        list[0]["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"s2","dot":true}));
+        let both = dot_snapshot(&list);
+        assert_eq!(both.len(), 2);
+        assert!(both.values().all(Value::is_null));
+    }
 
     fn machines(state: &str) -> Value {
         json!([{"id": "mac", "name": "mac", "status": "connected", "sessions": [
