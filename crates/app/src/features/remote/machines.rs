@@ -2398,6 +2398,14 @@ fn find_this_computer(fingerprint: &str, cx: &mut App) {
     }
 }
 
+/// The window in front, but never Dot's bubble: it shows nothing else.
+fn window_in_front(cx: &App) -> Option<AnyWindowHandle> {
+    let front = cx.active_window();
+    #[cfg(windows)]
+    let front = front.filter(|open| !crate::features::workspace::dot::bubble::is_bubble(*open, cx));
+    front.or_else(|| cx.windows().first().copied())
+}
+
 /// Give `message` from the machine to whom it is for: its session list to
 /// the machine, the host's machine list to this computer's, a session's
 /// messages to the tabs following that session.
@@ -2508,7 +2516,7 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
                 title,
             };
             // Where the person asked for it: the window in front.
-            if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+            if let Some(window) = window_in_front(cx) {
                 let _ = window.update(cx, |_, window, cx| {
                     window.dispatch_action(Box::new(super::OpenSession(at)), cx)
                 });
@@ -2526,7 +2534,7 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
                 .as_ref()
                 .map(|why| format!("{} couldn't start a session: {why}", machine.saved.name));
             if let Some(why) = said
-                && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
+                && let Some(window) = window_in_front(cx)
             {
                 let _ = window.update(cx, |_, window, cx| {
                     window.push_notification(Notification::warning(why), cx)

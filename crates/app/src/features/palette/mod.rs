@@ -100,6 +100,9 @@ pub enum PaletteAction {
     CommandCenter,
     #[cfg(windows)]
     GentleDot,
+    /// Show or hide Dot's bubble on the desktop.
+    #[cfg(windows)]
+    GentleDotBubble,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),

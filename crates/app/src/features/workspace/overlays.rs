@@ -330,6 +330,8 @@ impl Workspace {
                     );
                 }
             }
+            #[cfg(windows)]
+            PaletteAction::GentleDotBubble => super::dot::bubble::toggle(cx),
             PaletteAction::CommandCenter => self.show_command_center(window, cx),
             PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::ToggleTabsSidebar => self.toggle_tabs_sidebar(window, cx),

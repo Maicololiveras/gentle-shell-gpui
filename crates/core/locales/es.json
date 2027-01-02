@@ -3056,6 +3056,8 @@
   "palette.commands.browse": "Explorar carpetas",
   "palette.commands.browse_why": "Abre Gentle Shell en cualquier carpeta, al estilo oil",
   "palette.commands.dot_why": "Abrir el espacio de trabajo local del asistente",
+  "palette.commands.dot_bubble": "Burbuja de Gentle Dot",
+  "palette.commands.dot_bubble_why": "Mostrar u ocultar una rosa en el escritorio que trae de vuelta a Gentle Dot",
   "palette.commands.dot_unavailable": "No se pudo verificar la sesión de Gentle Dot. No se usó ninguna sesión del proyecto.",
   "palette.commands.browse_tabs": "Explorar pestañas",
   "palette.commands.browse_tabs_why": "Muévete por la barra de pestañas con las flechas; Enter abre una pestaña",

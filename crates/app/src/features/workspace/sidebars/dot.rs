@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{Arc, LazyLock};
 
-static ROSE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+pub(in crate::features::workspace) static ROSE: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Svg,
         include_bytes!("rose.svg").to_vec(),

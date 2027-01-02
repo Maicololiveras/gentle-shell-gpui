@@ -3056,6 +3056,8 @@
   "palette.commands.browse": "Browse folders",
   "palette.commands.browse_why": "Open Gentle Shell in any folder, oil-style",
   "palette.commands.dot_why": "Open the dedicated local assistant workspace",
+  "palette.commands.dot_bubble": "Gentle Dot bubble",
+  "palette.commands.dot_bubble_why": "Show or hide a rose on the desktop that brings Gentle Dot back",
   "palette.commands.dot_unavailable": "Could not verify the Gentle Dot session. No project session was used.",
   "palette.commands.browse_tabs": "Browse tabs",
   "palette.commands.browse_tabs_why": "Move through the tab sidebar with the arrows; Enter opens a tab",

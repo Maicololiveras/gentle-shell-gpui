@@ -534,6 +534,13 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
         t("palette.commands.dot_why"),
         PaletteAction::GentleDot,
     ));
+    #[cfg(windows)]
+    rows.push(row(
+        IconName::Sparkles,
+        t("palette.commands.dot_bubble"),
+        t("palette.commands.dot_bubble_why"),
+        PaletteAction::GentleDotBubble,
+    ));
     rows.push(row(
         IconName::Radar,
         t("command_center.name"),

@@ -60,7 +60,7 @@ mod command_center;
 mod commands;
 mod continue_last;
 #[cfg(windows)]
-mod dot;
+pub(crate) mod dot;
 mod floating_terminal;
 pub(crate) mod last_tab;
 mod layout;

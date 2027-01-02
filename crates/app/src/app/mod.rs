@@ -252,6 +252,8 @@ pub fn run(
             // arrives while the window is busy dispatching it: ask after.
             let quitting = workspace.clone();
             cx.update(|cx| {
+                #[cfg(windows)]
+                crate::features::workspace::dot::bubble::install(handle, workspace.clone(), cx);
                 // The last run crashed: offer to report it.
                 crate::features::diagnostics::report::offer(handle, cx);
                 cx.on_action(move |_: &Quit, cx| {

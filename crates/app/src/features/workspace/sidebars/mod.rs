@@ -14,7 +14,7 @@ mod accordion;
 mod bots;
 mod compact;
 #[cfg(windows)]
-mod dot;
+pub(super) mod dot;
 mod keys;
 mod machine_spaces;
 mod machines;

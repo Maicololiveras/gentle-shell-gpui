@@ -8,6 +8,8 @@ use pi_rpc::remote::relay::SessionInfo;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod bubble;
+
 type Fingerprint = [u8; 32];
 
 pub(super) struct Binding {
