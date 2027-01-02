@@ -3027,6 +3027,54 @@ fn a_renewal_leaves_notices_after_the_message_they_followed(cx: &mut TestAppCont
     );
 }
 
+/// The calls a tool makes, as a script does, are rows of the tab but messages
+/// of nobody: they never refuse a renewal, and stay after the tool that made
+/// them.
+#[gpui::test]
+fn a_renewal_keeps_the_calls_of_a_script(cx: &mut TestAppContext) {
+    use gentle_core::transcript::Item;
+    let (view, cx, mut played) = empty_tab(cx);
+    hear(&view, cx, (0..45).map(user));
+    let call = json!({"role": "assistant", "stopReason": "toolUse", "content": [
+        {"type": "toolCall", "id": "c", "name": "codemode", "arguments": {}}]});
+    hear(&view, cx, [call.clone()]);
+    let gave = json!([{"type": "text", "text": "done"}]);
+    let start = |id: &str, of: Option<&str>| {
+        json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "codemode",
+            "args": {}, "parentToolCallId": of})
+    };
+    let end = |id: &str, of: Option<&str>| {
+        json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "codemode",
+            "result": {"content": gave, "details": {}}, "parentToolCallId": of})
+    };
+    let mut events = vec![start("c", None)];
+    let ids: Vec<_> = (1..=10).map(|n| format!("c/{n}")).collect();
+    for id in &ids {
+        events.extend([start(id, Some("c")), end(id, Some("c"))]);
+    }
+    events.push(end("c", None));
+    let events: Vec<_> = events.into_iter().map(Incoming::Event).collect();
+    view.update_in(cx, |view, window, cx| view.handle_batch(events, window, cx));
+    hear(&view, cx, (45..51).map(user));
+    let result = json!({"role": "toolResult", "toolCallId": "c", "toolName": "codemode",
+        "content": gave, "details": {}, "nestedCalls": {"calls": [], "complete": true}});
+    let messages = [call, result].into_iter().chain((45..51).map(user));
+    let page = newest("b", 53, messages.collect());
+    renew(&view, cx, &mut played, page, false);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.history_status(), None);
+        let calls = view.transcript.items.iter().filter_map(|item| match item {
+            Item::Tool { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        });
+        let kept: Vec<_> = std::iter::once("c".to_string()).chain(ids).collect();
+        assert_eq!(calls.collect::<Vec<_>>(), kept);
+        assert!(
+            matches!(view.transcript.items.last(), Some(Item::User { text, .. }) if text == "50")
+        );
+    });
+}
+
 /// S16: a notice put back in its place is there after the next renewal too,
 /// also when the host's snapshot has fewer messages (it compacted them).
 #[gpui::test]

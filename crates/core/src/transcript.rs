@@ -102,6 +102,8 @@ pub enum Item {
         images: Vec<UserImage>,
         details: Value,
         duration_ms: Option<u64>,
+        /// Another tool made the call, as a script does: no message has it.
+        nested: bool,
     },
     /// A `!command` run through RPC `bash`.
     Shell {
@@ -338,6 +340,7 @@ impl Transcript {
                     images: Vec::new(),
                     details: Value::Null,
                     duration_ms: None,
+                    nested: event["parentToolCallId"].is_string(),
                 })
             }
             "tool_execution_update" => {
@@ -653,6 +656,7 @@ impl Transcript {
                                 .unwrap_or_default(),
                             details: result.map(|r| result_details(r)).unwrap_or_default(),
                             duration_ms: None,
+                            nested: false,
                             call_id: id,
                         });
                     }
@@ -673,6 +677,7 @@ impl Transcript {
                         images: content_images(&message["content"]),
                         details: result_details(message),
                         duration_ms: None,
+                        nested: false,
                         call_id: id,
                     });
                 }
@@ -870,7 +875,7 @@ impl Transcript {
 
 /// The record a loaded result keeps of the calls its tool made to others: none
 /// of them is a message of the conversation. It goes with its `details`.
-pub(crate) const NESTED_CALLS: &str = "nestedCalls";
+pub const NESTED_CALLS: &str = "nestedCalls";
 
 fn result_details(message: &Value) -> Value {
     let mut details = message["details"].clone();
@@ -1089,6 +1094,7 @@ mod tests {
             images: Vec::new(),
             details: json!({}),
             duration_ms: Some(10),
+            nested: false,
         };
         // A finished step is folded; a click unfolds it, another folds it.
         assert!(step_folded(&tool(ToolStatus::Done), false));
@@ -1125,6 +1131,7 @@ mod tests {
             images: Vec::new(),
             details: json!({}),
             duration_ms: None,
+            nested: false,
         };
         // Running and done steps fold to their quiet line.
         assert_eq!(
@@ -1154,6 +1161,7 @@ mod tests {
                 images: Vec::new(),
                 details: json!({}),
                 duration_ms: None,
+                nested: false,
             }),
             None
         );

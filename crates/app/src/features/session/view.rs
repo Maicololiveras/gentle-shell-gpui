@@ -4940,6 +4940,7 @@ mod tests {
             images: Vec::new(),
             details: serde_json::json!({}),
             duration_ms: None,
+            nested: false,
         }
     }
 

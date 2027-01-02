@@ -446,6 +446,7 @@ mod tests {
             images: Vec::new(),
             details: json!({}),
             duration_ms: None,
+            nested: false,
         }
     }
 

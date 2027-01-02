@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 
 use gentle_core::notices::{self, Mark};
 use gentle_core::resources::Resource;
-use gentle_core::transcript::{Item, Transcript};
+use gentle_core::transcript::{Item, NESTED_CALLS, Transcript};
 use gpui_kit::{Context, SharedString};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -496,7 +496,10 @@ fn checkpoint_rows(transcript: &Transcript, projected: usize) -> usize {
 
 /// Whether no message of the host keeps this row.
 fn is_local(item: &Item) -> bool {
-    matches!(item, Item::Notice { .. } | Item::CommandOutput { .. })
+    matches!(
+        item,
+        Item::Notice { .. } | Item::CommandOutput { .. } | Item::Tool { nested: true, .. }
+    )
 }
 
 // Compare persisted fields only: streaming, running and tool duration are local.
@@ -511,10 +514,29 @@ fn same_row(old: &Item, new: &Item) -> bool {
     }
     compare!(User, text, images);
     compare!(Assistant, blocks, error);
-    compare!(Tool, call_id, name, args, status, output, images, details);
+    if let (Item::Tool { details: old, .. }, Item::Tool { details: new, .. }) = (old, new)
+        && !same_details(old, new)
+    {
+        return false;
+    }
+    compare!(Tool, call_id, name, args, status, output, images);
     compare!(Shell, command, output, exit_code);
     compare!(Custom, kind, text, details);
     false
+}
+
+/// The same but for the record of the calls the tool made, which only its
+/// message has.
+fn same_details(old: &Value, new: &Value) -> bool {
+    let Some(calls) = new.get(NESTED_CALLS) else {
+        return old == new;
+    };
+    if !old.is_object() && !old.is_null() {
+        return false;
+    }
+    let mut told = old.clone();
+    told[NESTED_CALLS] = calls.clone();
+    told == *new
 }
 
 /// Which of the `new` rows each `old` one is: the most that match in order

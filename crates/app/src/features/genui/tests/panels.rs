@@ -1306,6 +1306,7 @@ fn a_waiting_review_shows_while_its_call_runs(cx: &mut TestAppContext) {
         images: Vec::new(),
         details,
         duration_ms: None,
+        nested: false,
     };
     let (view, cx) = cx.add_window_view(|_, _| Conversation {
         genui: Default::default(),
@@ -1350,6 +1351,7 @@ fn older_versions_leave_one_row(cx: &mut TestAppContext) {
             details: json!({"id": "rv", "version": version, "kind": "review", "title": "Rename",
                 "spec": review_spec()}),
             duration_ms: None,
+            nested: false,
         };
         (1..=versions).map(shown).collect()
     };

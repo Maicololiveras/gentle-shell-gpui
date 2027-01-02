@@ -245,6 +245,7 @@ fn tool_item(id: &str, kind: &str, spec: Value) -> Item {
         images: Vec::new(),
         details: json!({"id": id, "version": 1, "kind": kind, "title": id, "spec": spec}),
         duration_ms: None,
+        nested: false,
     }
 }
 

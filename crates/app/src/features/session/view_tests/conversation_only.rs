@@ -89,6 +89,7 @@ fn older_versions_of_a_surface_leave_no_gap(cx: &mut TestAppContext) {
             details: json!({"id": "rv", "version": version, "kind": "review", "title": "Rename",
                 "spec": spec}),
             duration_ms: None,
+            nested: false,
         };
         tab.update(cx, |tab, cx| {
             tab.transcript.items = (1..=versions).map(shown).collect();
