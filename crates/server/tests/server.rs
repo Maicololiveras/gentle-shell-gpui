@@ -8047,14 +8047,8 @@ fn restart_over_ssh(scratch: &Scratch, says: &str, restarts: &str) -> (u16, Valu
 /// `hello` adds `says`, lists the session `s1` with `is`, and `does` what a
 /// shell `case` says of each other message.
 fn host_over_ssh(scratch: &Scratch, says: &str, is: &str, does: &str) -> (Connection, u16, String) {
-    let bin = scratch.0.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
-    let ssh = bin.join("ssh");
-    std::fs::write(
-        &ssh,
-        format!(
-            r#"#!/bin/sh
+    let ssh = format!(
+        r#"#!/bin/sh
 while read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
@@ -8066,9 +8060,28 @@ while read -r line; do
   esac
 done
 "#
-        ),
-    )
-    .unwrap();
+    );
+    host_with_ssh(scratch, "old", &ssh)
+}
+
+/// A phone's host that reaches the machine `name` with `ssh`, a script.
+fn host_with_ssh(scratch: &Scratch, name: &str, script: &str) -> (Connection, u16, String) {
+    let (machine, path) = reaches_with_ssh(scratch, name, script);
+    phone_host(scratch, &[machine], path)
+}
+
+/// The machine `name`, which the server of `scratch` reaches with `ssh`, a
+/// script, once its start is prepared with the other.
+fn reaches_with_ssh(
+    scratch: &Scratch,
+    name: &str,
+    script: &str,
+) -> (Value, impl FnOnce(&mut Command) + use<>) {
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(&ssh, script).unwrap();
     // The login shell the server reads its search PATH from.
     let shell = bin.join("login-shell");
     let path = format!("{}:/usr/bin:/bin", bin.display());
@@ -8081,10 +8094,12 @@ done
     for script in [&ssh, &shell] {
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let old = json!({"name": "old", "host": "me@old", "port": 22, "fingerprint": "ssh://me@old"});
-    phone_host(scratch, &[old], |start| {
+    let machine = json!({"name": name, "host": format!("me@{name}"), "port": 22,
+        "fingerprint": format!("ssh://me@{name}")});
+    let path = move |start: &mut Command| {
         start.env("PATH", &path).env("SHELL", &shell);
-    })
+    };
+    (machine, path)
 }
 
 /// A machine whose server lists the question but takes its answer only from

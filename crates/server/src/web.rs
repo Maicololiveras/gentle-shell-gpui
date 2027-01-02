@@ -2416,7 +2416,12 @@ mod tests {
         let mut bound = Some(bind(port, &dir, &named).unwrap());
         while_forked(&mut || drop(bound.take()));
 
-        let hub = Hub::start(crate::paths::Paths::in_dir(&dir), "test".into(), &[]);
+        let hub = Hub::start(
+            crate::paths::Paths::in_dir(&dir),
+            "test".into(),
+            &[],
+            Box::new(|_| ()),
+        );
         let auth = Arc::new(Auth {
             local: true,
             proxy: named.clone(),

@@ -1458,6 +1458,8 @@ struct Client {
     /// and `close_asleep`, which only an app that sends `hold` knows.
     asked_idle_timeout: bool,
     asked_close_asleep: bool,
+    /// The other machines its app reaches (`links`).
+    links: Option<Vec<Value>>,
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
@@ -1480,6 +1482,7 @@ impl Client {
             held: HashSet::new(),
             asked_idle_timeout: false,
             asked_close_asleep: false,
+            links: None,
             via,
             exec_turn: Arc::default(),
             image_asks: None,
@@ -2428,6 +2431,8 @@ impl Server {
         let mut hello = self::hello(self.terminals.is_some());
         #[cfg(not(unix))]
         let mut hello = self::hello(false);
+        // wire::coordinator_reaches.
+        hello["coordinatorReaches"] = json!(self.web.lock().unwrap().running.is_some());
         let messages = connection.incoming();
         // Held until the client is registered: a change to the machine list
         // is either in its `hello` or told to it, never missed between them.
@@ -2448,6 +2453,8 @@ impl Server {
             hello["botAssignmentRuns"] = json!(true);
             hello["botActivations"] = json!(true);
             hello["botDelete"] = json!(true);
+            // What another machine's coordinator asks (wire::takes_coordinator).
+            hello["coordinated"] = json!(true);
         }
         let number = self.next();
         {
@@ -2498,6 +2505,7 @@ impl Server {
             .unwrap()
             .clients
             .retain(|client| client.number != number);
+        self.follow_links();
         crate::intercom::left(&self, number);
     }
 
@@ -2569,21 +2577,40 @@ impl Server {
     }
 
     /// Keep the hub as the role and phone access (`on`) say: while host with
-    /// phone access on, it follows the machine list; otherwise it doesn't run,
+    /// phone access on, it follows the machine list; else, with a coordinator,
+    /// the machines an open app reaches (`links`); otherwise it doesn't run,
     /// so no machine is connected (and its server started again) for a phone
     /// that can't come. The hub, while it runs.
-    fn apply_role(&self, on: bool) -> Option<Arc<Hub>> {
+    fn apply_role(self: &Arc<Self>, on: bool) -> Option<Arc<Hub>> {
         let list = self.role.lock().unwrap().list().clone();
+        let machines = if list.host && on {
+            Some(list.machines)
+        } else {
+            let mut state = self.state.lock().unwrap();
+            let coordinator = state.session(wire::COORDINATOR).is_some();
+            let mut clients = state.clients.iter().rev();
+            let linked = clients.find_map(|client| client.links.clone());
+            linked.filter(|machines| coordinator && !machines.is_empty())
+        };
         let stale = {
             let mut hub = self.hub.lock().unwrap();
-            match hub.as_ref() {
-                Some(hub) if list.host && on => {
-                    hub.set_machines(&list.machines);
+            match (hub.as_ref(), machines) {
+                (Some(hub), Some(machines)) => {
+                    hub.set_machines(&machines);
                     None
                 }
-                None if list.host && on => {
-                    let started =
-                        Hub::start(self.paths.clone(), self.instance.clone(), &list.machines);
+                (None, Some(machines)) => {
+                    let server = Arc::downgrade(self);
+                    let started = Hub::start(
+                        self.paths.clone(),
+                        self.instance.clone(),
+                        &machines,
+                        Box::new(move |news| {
+                            if let Some(server) = server.upgrade() {
+                                server.tell_of_another(&news);
+                            }
+                        }),
+                    );
                     *hub = Some(started);
                     None
                 }
@@ -2594,6 +2621,15 @@ impl Server {
             hub.stop();
         }
         self.hub.lock().unwrap().clone()
+    }
+
+    /// The machines an app reaches changed, or whether they are needed: not
+    /// while the phone is served, by the host's list.
+    fn follow_links(self: &Arc<Self>) {
+        let web = self.web.lock().unwrap();
+        if !web.stopping && web.running.is_none() {
+            self.apply_role(false);
+        }
     }
 
     /// Serve the phone as `enabled`, `port` and `proxy` set it (saved), or
@@ -3415,15 +3451,42 @@ impl Server {
             DeviceMessage::Coordinator { id } => {
                 owner("open the coordinator")?;
                 let session = self.open_coordinator()?;
+                self.follow_links();
                 Ok(Some(wire::opened(&id, &session)))
             }
-            DeviceMessage::Close { session, undo } => {
+            DeviceMessage::Links { machines } => {
+                only_here("say which machines its app reaches")?;
+                if let Some(client) = self.state.lock().unwrap().client(number) {
+                    client.links = Some(machines);
+                }
+                self.follow_links();
+                Ok(None)
+            }
+            DeviceMessage::Close {
+                session,
+                if_idle: Some(id),
+                ..
+            } => {
+                self.close_if_idle(number, &session)?;
+                Ok(Some(wire::done(&id, &session)))
+            }
+            DeviceMessage::Close { session, undo, .. } => {
                 self.close(self.state.lock().unwrap(), number, &session, undo)
             }
-            DeviceMessage::Hibernate { session } => {
+            DeviceMessage::Hibernate { session, id } => {
                 self.hibernate(&session, false)?;
                 // Its hibernated state reaches every client in the list.
-                Ok(None)
+                Ok(id.map(|id| wire::done(&id, &session)))
+            }
+            // Apart: it takes two looks at the processes.
+            DeviceMessage::Resources { id } => {
+                owner("see what its sessions use")?;
+                let server = self.clone();
+                self.answer_apart(number, "resources", move |_| {
+                    wire::resources_answer(&id, server.resources())
+                })
+                .map(|()| None)
+                .map_err(|error| Refusal::from(format!("could not see what is used: {error}")))
             }
             DeviceMessage::Attach {
                 session,

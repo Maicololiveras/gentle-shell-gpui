@@ -9,6 +9,10 @@
 //! it failed. It reads and writes to any session, but it answers, stops, puts to
 //! sleep and closes only those it opened (`coordinator.json`), and is told when
 //! one of them finishes, asks or fails, and when memory gets short.
+//!
+//! While this server keeps links to the user's other machines (`hub.rs`), as
+//! the host or for an open app, its tools take a `machine` and do the same there, by
+//! the same rules, but for their own coordinators, which it leaves alone.
 
 use gentle_core::diagnostics::{self, mb};
 use pi_rpc::extensions::COORDINATOR_EVENT;
@@ -17,12 +21,47 @@ use pi_rpc::remote::relay::COORDINATOR;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use super::*;
+use crate::hub::{self, Failure, News};
 
 /// What writes for it in place of a client: no client has this number.
 pub(super) const ITS_CLIENT: u64 = 0;
 
 const NOT_ITS_OWN: &str =
     "you did not open that session: it is the user's. Only they answer, stop or close it";
+
+const NOT_WORKING: &str = "that session is not working";
+
+const NO_LINKS: &str = "this computer doesn't reach the others now: for that the app has to be \
+     open on it, or it has to be the host, with phone access on";
+
+/// Another machine, as the links of this one reach it.
+struct Machine {
+    hub: Arc<Hub>,
+    id: String,
+}
+
+/// Why what it asked of another machine, which changes nothing, failed.
+fn why(failure: Failure) -> String {
+    match failure {
+        Failure::Unknown(why)
+        | Failure::Unreachable(why)
+        | Failure::Refused(why)
+        | Failure::Unsupported(why) => why,
+    }
+}
+
+/// [`why`] for what does something there: without an answer, nobody knows
+/// whether it was done, and it is not asked again.
+fn undone(failure: Failure) -> String {
+    let unanswered = matches!(failure, Failure::Unreachable(_));
+    let why = why(failure);
+    if unanswered {
+        return format!(
+            "{why}: it may have been done all the same. Look at how it is there before you try again"
+        );
+    }
+    why
+}
 
 /// Of this computer's memory, in percent: in use above the first it is told,
 /// and not again until it was under the second.
@@ -140,27 +179,72 @@ impl Server {
     }
 
     /// What `call` gives, with the title of the session it was about, which its
-    /// conversation shows also once that session is closed.
+    /// conversation shows also once that session is closed, and its machine
+    /// when it is another one.
     fn coordinate(self: &Arc<Self>, call: &Value) -> Result<Value, String> {
+        let (tool, params) = (call["tool"].as_str().unwrap_or_default(), &call["params"]);
+        let machine = self.machine(params);
+        let there = machine.as_ref().ok().and_then(Option::as_ref);
         let title = |id: &Value| {
-            let mut state = self.state.lock().unwrap();
-            Some(state.session(id.as_str()?)?.title.clone())
+            let id = id.as_str()?;
+            if let Some(there) = there {
+                return Some(there.hub.listed(&there.id, id)?.title);
+            }
+            Some(self.state.lock().unwrap().session(id)?.title.clone())
         };
-        let before = title(&call["params"]["session"]);
-        let mut done = self.does(call)?;
+        let before = title(&params["session"]);
+        let mut done = self.does(tool, params, &machine)?;
         if let Some(title) = before.or_else(|| title(&done["session"])) {
             done["title"] = json!(title);
+        }
+        if let Some(there) = there {
+            done["machine"] = json!(there.id);
         }
         Ok(done)
     }
 
-    fn does(self: &Arc<Self>, call: &Value) -> Result<Value, String> {
-        let (tool, params) = (call["tool"].as_str().unwrap_or_default(), &call["params"]);
+    /// The machine `params` name, none when it is this one; why it can't act
+    /// there.
+    fn machine(&self, params: &Value) -> Result<Option<Machine>, String> {
+        let id = match &params["machine"] {
+            Value::Null => return Ok(None),
+            Value::String(id) if id.is_empty() || id == hub::THIS => return Ok(None),
+            Value::String(id) => id.clone(),
+            _ => return Err("machine must be its id, from session_list".into()),
+        };
+        let hub = self.hub.lock().unwrap().clone().ok_or(NO_LINKS)?;
+        hub.reached(&id).map_err(why)?;
+        if params["session"] == COORDINATOR {
+            return Err("that is the coordinator of that machine: leave it to the user".into());
+        }
+        Ok(Some(Machine { hub, id }))
+    }
+
+    fn does(
+        self: &Arc<Self>,
+        tool: &str,
+        params: &Value,
+        machine: &Result<Option<Machine>, String>,
+    ) -> Result<Value, String> {
+        let there = || machine.as_ref().map(Option::as_ref).map_err(String::clone);
         match tool {
             "list" => return Ok(self.listed_for_it()),
-            "resources" => return Ok(self.resources()),
+            "resources" => {
+                let Some(there) = there()? else {
+                    return Ok(self.resources());
+                };
+                let mut used = there.hub.resources(&there.id).map_err(why)?;
+                if let Some(sessions) = used["sessions"].as_array_mut() {
+                    sessions.retain(|entry| entry["session"] != COORDINATOR);
+                }
+                return Ok(used);
+            }
             "read" => {
                 let session = text(params, "session")?.to_string();
+                if let Some(there) = there()? {
+                    let details = there.hub.session_details(&there.id, &session, None);
+                    return details.map_err(why);
+                }
                 let command = json!({"type": "get_session_details"});
                 let id = String::new();
                 let request = DeviceMessage::Request {
@@ -174,18 +258,23 @@ impl Server {
             _ => {}
         }
         self.record(&json!({"at": now_ms(), "tool": tool, "params": params}))?;
-        let done = self.does_for_it(tool, params);
+        let done = there().and_then(|there| self.does_for_it(tool, params, there));
         if let Err(why) = &done {
             self.record(&json!({"at": now_ms(), "tool": tool, "params": params, "failed": why}))?;
         }
         done
     }
 
-    /// Do what it asked, which is recorded.
-    fn does_for_it(self: &Arc<Self>, tool: &str, params: &Value) -> Result<Value, String> {
+    /// Do what it asked, which is recorded, on the machine `there` or here.
+    fn does_for_it(
+        self: &Arc<Self>,
+        tool: &str,
+        params: &Value,
+        there: Option<&Machine>,
+    ) -> Result<Value, String> {
         let text = |name: &str| text(params, name);
         match tool {
-            "open" => self.open_for_it(text("folder")?, text("message")?),
+            "open" => self.open_for_it(there, text("folder")?, text("message")?),
             "message" => {
                 let (session, message) = (text("session")?, text("message")?);
                 if session == COORDINATOR {
@@ -193,17 +282,25 @@ impl Server {
                 }
                 let prompt = json!({"type": "prompt", "message": words(message)?,
                     "streamingBehavior": "followUp"});
-                self.write_for_it(session, prompt)
+                self.prompt_for_it(there, session, prompt)
                     .map(|()| json!({"session": session}))
             }
             "answer" => {
-                let session = self.its_own(text("session")?)?;
+                let session = self.its_own(there, text("session")?)?;
                 let answer = match &params["answer"] {
                     Value::Bool(yes) => UiAnswer::Confirmed(*yes),
                     Value::String(text) => UiAnswer::Value(text.clone()),
                     _ => return Err("answer is missing".into()),
                 };
                 let id = text("question")?.to_string();
+                if let Some(there) = there {
+                    let answer = match answer {
+                        UiAnswer::Confirmed(yes) => json!({"confirmed": yes}),
+                        _ => json!({"value": params["answer"]}),
+                    };
+                    let answered = there.hub.answer(&there.id, &session, &id, &answer);
+                    return answered.map(|()| json!({})).map_err(undone);
+                }
                 let message = DeviceMessage::Answer {
                     session,
                     id,
@@ -214,47 +311,88 @@ impl Server {
                     .map_err(|refusal| refusal.reason)
             }
             "stop" => {
-                let session = self.its_own(text("session")?)?;
+                let session = self.its_own(there, text("session")?)?;
                 // Only a turn that runs is stopped: nothing wakes for it.
+                if let Some(there) = there {
+                    let listed = there.hub.listed(&there.id, &session);
+                    let activity = listed.and_then(|listed| listed.activity);
+                    if !matches!(activity, Some(Activity::Working | Activity::Waiting)) {
+                        return Err(NOT_WORKING.into());
+                    }
+                    return there
+                        .command(&session, json!({"type": "abort"}))
+                        .map(|()| json!({}));
+                }
                 let mut state = self.state.lock().unwrap();
                 let running = state.session(&session).is_some_and(|found| found.running);
                 if !running {
-                    return Err("that session is not working".into());
+                    return Err(NOT_WORKING.into());
                 }
                 let abort = asked_for_it(self.next(), json!({"type": "abort"}));
                 self.write_asked(&mut state, &session, abort, true)
                     .map(|()| json!({}))
             }
             "sleep" => {
-                let session = self.its_own(text("session")?)?;
-                self.hibernate(&session, false).map(|()| json!({}))
+                let session = self.its_own(there, text("session")?)?;
+                match there {
+                    Some(there) => there.hub.hibernate(&there.id, &session).map_err(undone),
+                    None => self.hibernate(&session, false),
+                }
+                .map(|()| json!({}))
             }
             "close" => {
-                let session = self.its_own(text("session")?)?;
-                self.close_for_it(&session).map(|()| json!({}))
+                let session = self.its_own(there, text("session")?)?;
+                match there {
+                    Some(there) => there.hub.close_if_idle(&there.id, &session).map_err(undone),
+                    None => self.close_if_idle(ITS_CLIENT, &session),
+                }
+                .map(|()| json!({}))
             }
             _ => Err(format!("there is no tool {tool}")),
         }
     }
 
-    /// The other sessions as the clients have them, with `opened_by_you`.
+    /// The other sessions as the clients have them, with `opened_by_you`. With
+    /// links to other machines, those of every machine and the machines.
     fn listed_for_it(&self) -> Value {
-        let state = self.state.lock().unwrap();
-        let own = self.opened_by_it();
-        let mut list = state.sessions()["sessions"].take();
-        if let Some(list) = list.as_array_mut() {
-            list.retain(|s| s["id"] != COORDINATOR && s["closed"] != true);
-            for session in list {
+        let others = |sessions: Value, machine: Option<&str>| {
+            let Value::Array(mut sessions) = sessions else {
+                return Vec::new();
+            };
+            let own = self.opened_by_it(machine);
+            sessions.retain(|s| s["id"] != COORDINATOR && s["closed"] != true);
+            for session in &mut sessions {
                 let its = own.iter().any(|id| session["id"] == **id);
                 session["opened_by_you"] = json!(its);
             }
+            sessions
+        };
+        let mut here = self.state.lock().unwrap().sessions();
+        let mut sessions = others(here["sessions"].take(), None);
+        let hub = self.hub.lock().unwrap().clone();
+        let mut listed = hub.map(|hub| hub.machines()).unwrap_or_default();
+        let listed = listed.as_array_mut().into_iter().flatten();
+        let mut machines = Vec::new();
+        for machine in listed.filter(|machine| machine["id"] != hub::THIS) {
+            let there = machine["sessions"].take();
+            let mut there = others(there, machine["id"].as_str());
+            for session in &mut there {
+                session["machine"] = machine["id"].clone();
+                session["machine_name"] = machine["name"].clone();
+            }
+            sessions.append(&mut there);
+            machines.push(json!({"machine": machine["id"], "name": machine["name"],
+                "status": machine["status"], "last_seen": machine["lastSeen"]}));
         }
-        list
+        if machines.is_empty() {
+            return sessions.into();
+        }
+        json!({"sessions": sessions, "machines": machines})
     }
 
     /// This computer's memory and processor, and what the agent of each session
     /// uses with every process it started; those asleep use none.
-    fn resources(&self) -> Value {
+    pub(super) fn resources(&self) -> Value {
         let mut system = System::new();
         let what = ProcessRefreshKind::new().with_cpu().with_memory();
         system.refresh_processes_specifics(ProcessesToUpdate::All, what);
@@ -300,26 +438,44 @@ impl Server {
         }
     }
 
-    fn open_for_it(self: &Arc<Self>, folder: &str, message: &str) -> Result<Value, String> {
+    fn open_for_it(
+        self: &Arc<Self>,
+        there: Option<&Machine>,
+        folder: &str,
+        message: &str,
+    ) -> Result<Value, String> {
         let prompt = json!({"type": "prompt", "message": words(message)?});
-        let session = self.open(folder, None, None, None)?;
+        let session = match there {
+            Some(there) => (there.hub.open(&there.id, folder, None)).map_err(undone)?,
+            None => self.open(folder, None, None, None)?,
+        };
         {
             let state = self.state.lock().unwrap();
-            let mut own = self.opened_by_it();
+            let mut saved = self.saved_for_it();
+            let mut own = self.opened_by_it(None);
             own.retain(|id| state.sessions.iter().any(|session| session.id == *id));
-            own.push(session.clone());
-            let text = json!({"sessions": own}).to_string();
-            saved::write_private(&self.paths.coordinator(), &text)
+            match there {
+                // Whether those are still there only their machine knows.
+                Some(there) => {
+                    let mut others = self.opened_by_it(Some(&there.id));
+                    others.push(session.clone());
+                    saved["elsewhere"][&there.id] = json!(others);
+                }
+                None => own.push(session.clone()),
+            }
+            saved["sessions"] = json!(own);
+            saved::write_private(&self.paths.coordinator(), &saved.to_string())
                 .map_err(|error| format!("{session} opened, but as the user's: {error:#}"))?;
         }
-        self.write_for_it(&session, prompt)
+        self.prompt_for_it(there, &session, prompt)
             .map_err(|why| format!("{session} opened, but it did not get the message: {why}"))?;
         Ok(json!({"session": session}))
     }
 
-    /// Closes session `id` only when it could be put to sleep, so nothing is
-    /// lost, and nobody has it open: what they wrote and didn't send is theirs.
-    fn close_for_it(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    /// Closes session `id` for client `number` only when it could be put to
+    /// sleep, so nothing is lost, and nobody has it open: what they wrote and
+    /// didn't send is theirs.
+    pub(super) fn close_if_idle(self: &Arc<Self>, number: u64, id: &str) -> Result<(), String> {
         let gate = self.wake_gate(id)?;
         let _closing = gate.lock().unwrap();
         let launching = self.assignment_writes.lock().unwrap();
@@ -331,9 +487,22 @@ impl Server {
             state.may_hibernate(&launching, id, false)?;
         }
         drop(launching);
-        self.close(state, ITS_CLIENT, id, None)
+        self.close(state, number, id, None)
             .map(drop)
             .map_err(|refusal| refusal.reason)
+    }
+
+    /// Write `prompt` to session `id` on the machine `there` or here.
+    fn prompt_for_it(
+        self: &Arc<Self>,
+        there: Option<&Machine>,
+        id: &str,
+        prompt: Value,
+    ) -> Result<(), String> {
+        match there {
+            Some(there) => there.command(id, prompt),
+            None => self.write_for_it(id, prompt),
+        }
     }
 
     /// Write `command` to session `id`, which wakes for it.
@@ -354,7 +523,7 @@ impl Server {
 
     /// Tell it that session `id`, when it opened it, `happened` something.
     pub(super) fn tell_coordinator(self: &Arc<Self>, id: &str, happened: &str) {
-        if !self.opened_by_it().iter().any(|own| own == id) {
+        if !self.opened_by_it(None).iter().any(|own| own == id) {
             return;
         }
         let title = match self.state.lock().unwrap().session(id) {
@@ -362,6 +531,17 @@ impl Server {
             None => return,
         };
         self.tell_it(&json!({"session": id, "title": title, "happened": happened}));
+    }
+
+    /// [`Self::tell_coordinator`] of a session of another machine.
+    pub(super) fn tell_of_another(self: &Arc<Self>, news: &News) {
+        let own = self.opened_by_it(Some(news.machine));
+        if own.contains(&news.session.id) {
+            self.tell_it(
+                &json!({"session": news.session.id, "title": news.session.title,
+                "happened": news.happened, "machine": news.machine, "machine_name": news.name}),
+            );
+        }
     }
 
     fn tell_it(self: &Arc<Self>, event: &Value) {
@@ -380,17 +560,32 @@ impl Server {
         }
     }
 
-    fn its_own(&self, id: &str) -> Result<String, String> {
-        let own = self.opened_by_it();
+    fn its_own(&self, there: Option<&Machine>, id: &str) -> Result<String, String> {
+        let own = self.opened_by_it(there.map(|there| there.id.as_str()));
         (own.into_iter().find(|own| own == id)).ok_or_else(|| NOT_ITS_OWN.into())
     }
 
-    /// The sessions it opened. One that can't be read is none: they are the
+    /// The sessions it opened: `sessions`, those of this server, and
+    /// `elsewhere`, by machine. One that can't be read is none: they are the
     /// user's then.
-    fn opened_by_it(&self) -> Vec<String> {
+    fn saved_for_it(&self) -> Value {
         let text = std::fs::read_to_string(self.paths.coordinator()).unwrap_or_default();
-        let saved: Value = serde_json::from_str(&text).unwrap_or_default();
-        let ids = saved["sessions"].as_array().into_iter().flatten();
+        let saved = serde_json::from_str(&text).unwrap_or_default();
+        if matches!(saved, Value::Object(_)) {
+            saved
+        } else {
+            json!({})
+        }
+    }
+
+    /// Those it opened on `machine`, or here.
+    fn opened_by_it(&self, machine: Option<&str>) -> Vec<String> {
+        let saved = self.saved_for_it();
+        let ids = match machine {
+            Some(machine) => &saved["elsewhere"][machine],
+            None => &saved["sessions"],
+        };
+        let ids = ids.as_array().into_iter().flatten();
         ids.filter_map(|id| id.as_str().map(str::to_string))
             .collect()
     }
@@ -409,6 +604,17 @@ impl Server {
             .open(self.paths.coordinator_log())
             .and_then(|mut log| log.write_all(format!("{act}\n").as_bytes()))
             .map_err(|error| format!("what you do could not be recorded: {error}"))
+    }
+}
+
+impl Machine {
+    /// Send `command` to the agent of `session` there, which wakes for it.
+    fn command(&self, session: &str, command: Value) -> Result<(), String> {
+        let answer = (self.hub.command(&self.id, session, command)).map_err(undone)?;
+        if answer["success"] == false {
+            return Err(answer["error"].as_str().unwrap_or("refused").into());
+        }
+        Ok(())
     }
 }
 

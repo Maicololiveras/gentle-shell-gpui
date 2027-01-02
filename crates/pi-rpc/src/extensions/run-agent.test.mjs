@@ -1208,6 +1208,29 @@ test('what happened while the coordinator worked comes in one turn, without the 
   assert.doesNotMatch(talk, /\(closed\) finished/);
 });
 
+test('the coordinator tells apart the same session of two machines, and closing one drops only its news', real, async (t) => {
+  const pi = await coordinator(t, false);
+  const box = { machine: 'ssh://me@box', machine_name: 'box' };
+  const tell = (event, id) => pi.send({ type: 'prompt', id: `news-${id}`, message: `/gentle-coordinator:event ${JSON.stringify({ session: 's1', title: 'Shop', happened: 'finished its turn', ...event })}`, streamingBehavior: 'followUp' });
+  pi.send({ type: 'prompt', message: `CALL session_close ${JSON.stringify({ session: 's1', machine: box.machine })}` });
+  const asks = () => pi.seen.find(({ type, method }) => type === 'extension_ui_request' && method === 'input');
+  await until(asks, 'the call to the server');
+  assert.deepEqual(JSON.parse(asks().placeholder), { tool: 'close', params: { session: 's1', machine: box.machine } });
+  [{}, box, { session: 's2', ...box }].forEach(tell);
+  await until(() => pi.seen.filter(({ type, id }) => type === 'response' && id?.startsWith('news-')).length === 3, 'the news to be taken');
+  pi.send({ type: 'extension_ui_response', id: asks().id, value: JSON.stringify({ data: { title: 'Shop', machine: box.machine } }) });
+  const first = () => pi.talks.map((said) => JSON.stringify(said)).find((said) => said.includes('finished its turn.'));
+  await until(first, 'the news');
+  assert.match(first(), /The session \\"Shop\\" \(s1\) finished its turn\./);
+  assert.match(first(), /The session \\"Shop\\" \(s2\) of the machine box \(ssh:\/\/me@box\) finished its turn\./);
+  assert.doesNotMatch(first(), /\(s1\) of the machine/);
+  const news = pi.seen.filter(({ type, message }) => type === 'message_end' && message.customType === 'gentle-coordinator.event');
+  assert.deepEqual(news.map(({ message }) => message.details), [
+    { session: 's1', title: 'Shop', happened: 'finished its turn' },
+    { session: 's2', title: 'Shop', happened: 'finished its turn', machine: box.machine },
+  ]);
+});
+
 test('the coordinator calls its tools itself, so its conversation keeps each call', real, async (t) => {
   const pi = await coordinator(t, false);
   pi.send({ type: 'prompt', message: `CALL codemode ${JSON.stringify({ code: 'text(Object.keys(tools).join())' })}` });

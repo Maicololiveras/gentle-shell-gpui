@@ -122,7 +122,22 @@
 //!   ([`has_coordinator`]), from the machine's owner:
 //!   `{"type":"coordinator","id":"…"}` starts the session that manages the
 //!   others, unless it is there, and the server answers `opened` with
-//!   [`COORDINATOR`]. A client tells it in the list by that id.
+//!   [`COORDINATOR`]. A client tells it in the list by that id. With
+//!   `"coordinatorReaches": true` ([`coordinator_reaches`]) it was the host
+//!   with phone access on then: its coordinator reaches the host's list.
+//!   From a client of the same machine, `{"type":"links","machines":[…]}`
+//!   (each as in the host's list) says which others the app reaches: while
+//!   that client is connected, the coordinator reaches them too, unless the
+//!   server is the host with phone access on, which has its own list.
+//! - To a server whose `hello` says `"coordinated": true`
+//!   ([`takes_coordinator`]), which it says to the machine's owner: what the
+//!   coordinator of another machine asks.
+//!   `{"type":"close","session":"…","id":"…","ifIdle":true}` closes it only
+//!   when it could be put to sleep and no client has it open, and a
+//!   `hibernate` may carry an `id`; both are then answered `done`, or `error`
+//!   with why not. A server that doesn't say so ignores `ifIdle` and closes
+//!   it at once. `{"type":"resources","id":"…"}` asks what the machine and
+//!   its sessions use, answered `resources`.
 //! - To a server whose `hello` says `"agents": true`:
 //!   `{"type":"agents","id":"…"}` asks which agents its machine has besides
 //!   Gentle Shell, answered by the host's `agents`.
@@ -628,6 +643,52 @@ pub fn coordinator(id: &str) -> Value {
     json!({"type": "coordinator", "id": id})
 }
 
+/// Whether the coordinator of the server whose `hello` this is reaches the
+/// machines of the host's list (`"coordinatorReaches": true`).
+pub fn coordinator_reaches(hello: &Value) -> bool {
+    has_coordinator(hello) && hello["coordinatorReaches"] == true
+}
+
+/// `links`, to a server that [`has_coordinator`]: it reaches `machines` too
+/// while this client is connected.
+pub fn links(machines: &[Value]) -> Value {
+    json!({"type": "links", "machines": machines})
+}
+
+/// Whether the server whose `hello` this is takes what another machine's
+/// [`COORDINATOR`] asks (`"coordinated": true`): [`close_if_idle`],
+/// [`hibernate_answered`] and [`resources`].
+pub fn takes_coordinator(hello: &Value) -> bool {
+    hello["coordinated"] == true
+}
+
+/// `close` of `session` only when nothing would be lost and nobody has it
+/// open, answered [`done`] under `id`. A server that doesn't
+/// [`takes_coordinator`] closes it whatever it does.
+pub fn close_if_idle(id: &str, session: &str) -> Value {
+    json!({"type": "close", "id": id, "session": session, "ifIdle": true})
+}
+
+/// [`hibernate`], answered [`done`] under `id`.
+pub fn hibernate_answered(id: &str, session: &str) -> Value {
+    json!({"type": "hibernate", "id": id, "session": session})
+}
+
+/// `done`, from a server: what `id` asked of `session` was done.
+pub fn done(id: &str, session: &str) -> Value {
+    json!({"type": "done", "id": id, "session": session})
+}
+
+/// `resources`, to a server: what its machine and its sessions use.
+pub fn resources(id: &str) -> Value {
+    json!({"type": "resources", "id": id})
+}
+
+/// `resources`, from a server: `resources` `id`'s answer.
+pub fn resources_answer(id: &str, resources: Value) -> Value {
+    json!({"type": "resources", "id": id, "resources": resources})
+}
+
 /// Whether the server whose `hello` this is runs sessions on [`Agent`]s
 /// (`"agents": true`): one that doesn't say so opens Gentle Shell whatever
 /// `agent` says.
@@ -795,15 +856,24 @@ pub enum DeviceMessage {
         id: String,
     },
     /// `undo`: seconds the agent keeps running, hidden, before it stops.
+    /// `if_idle`: the id to answer, closing it only when nothing would be lost
+    /// and nobody has it open.
     Close {
         session: String,
         undo: Option<u64>,
+        if_idle: Option<String>,
+    },
+    /// What the machine and its sessions use.
+    Resources {
+        id: String,
     },
     /// Put a session that has nothing to do to sleep: its agent stops, its
     /// conversation stays, and it stays listed, hibernated, until a client
-    /// attaches to it or writes to it (`hibernate`).
+    /// attaches to it or writes to it (`hibernate`). Answered when it has an
+    /// `id`.
     Hibernate {
         session: String,
+        id: Option<String>,
     },
     TerminalList {
         id: String,
@@ -861,6 +931,10 @@ pub enum DeviceMessage {
         enabled: Option<bool>,
         port: Option<u16>,
         proxy: Option<super::proxy::WebProxy>,
+    },
+    /// The machines the app reaches, for the coordinator.
+    Links {
+        machines: Vec<Value>,
     },
     /// Each machine an object with `name`, `host`, `port` and `fingerprint`.
     MakeHost {
@@ -2409,9 +2483,16 @@ impl DeviceMessage {
                             ))?,
                     ),
                 },
+                if_idle: (message["ifIdle"] == true)
+                    .then(|| id(message, "id"))
+                    .transpose()?,
+            },
+            "resources" => Self::Resources {
+                id: id(message, "id")?,
             },
             "hibernate" => Self::Hibernate {
                 session: id(message, "session")?,
+                id: message.get("id").map(|_| id(message, "id")).transpose()?,
             },
             "terminal_list" => Self::TerminalList {
                 id: id(message, "id")?,
@@ -2489,6 +2570,9 @@ impl DeviceMessage {
                     None => None,
                     Some(proxy) => Some(super::proxy::WebProxy::from_json(proxy)?),
                 },
+            },
+            "links" => Self::Links {
+                machines: machine_entries(message)?,
             },
             "make_host" => Self::MakeHost {
                 machines: machine_entries(message)?,
@@ -4209,6 +4293,10 @@ mod tests {
         };
         // Only the fields a machine has are kept.
         assert_eq!(machines, std::slice::from_ref(&kept));
+        assert!(matches!(
+            DeviceMessage::parse(&links(std::slice::from_ref(&studio))),
+            Ok(DeviceMessage::Links { machines }) if machines == [kept.clone()]
+        ));
         let Ok(DeviceMessage::PutMachines { machines }) =
             DeviceMessage::parse(&put_machines(std::slice::from_ref(&kept)))
         else {
@@ -4832,7 +4920,11 @@ mod tests {
                 message["undo"] = undo;
             }
             match DeviceMessage::parse(&message) {
-                Ok(DeviceMessage::Close { session, undo }) if session == "s" => Ok(undo),
+                Ok(DeviceMessage::Close {
+                    session,
+                    undo,
+                    if_idle: None,
+                }) if session == "s" => Ok(undo),
                 Ok(other) => panic!("{other:?}"),
                 Err(why) => Err(why),
             }
@@ -4870,12 +4962,32 @@ mod tests {
     }
 
     #[test]
+    fn what_another_machines_coordinator_asks_is_answered_under_its_id() {
+        assert!(matches!(
+            DeviceMessage::parse(&close_if_idle("c", "s")),
+            Ok(DeviceMessage::Close { session, undo: None, if_idle: Some(id) })
+                if session == "s" && id == "c"
+        ));
+        let unnamed = json!({"type": "close", "session": "s", "ifIdle": true});
+        assert!(DeviceMessage::parse(&unnamed).is_err());
+        assert!(matches!(
+            DeviceMessage::parse(&hibernate_answered("h", "s")),
+            Ok(DeviceMessage::Hibernate { session, id: Some(id) }) if session == "s" && id == "h"
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&resources("r")),
+            Ok(DeviceMessage::Resources { id }) if id == "r"
+        ));
+        assert!(!takes_coordinator(&json!({"coordinator": true})));
+    }
+
+    #[test]
     fn hibernate_names_the_session_to_put_to_sleep_and_nothing_else() {
         let message = hibernate("s");
         assert_eq!(message, json!({"type": "hibernate", "session": "s"}));
         assert!(matches!(
             DeviceMessage::parse(&message),
-            Ok(DeviceMessage::Hibernate { session }) if session == "s"
+            Ok(DeviceMessage::Hibernate { session, id: None }) if session == "s"
         ));
         for bad in [
             json!({"type": "hibernate"}),

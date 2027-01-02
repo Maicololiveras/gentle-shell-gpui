@@ -291,6 +291,39 @@ pub enum Failure {
     Unsupported(String),
 }
 
+/// What happened to `session` of a machine other than this one, for the
+/// coordinator.
+pub struct News<'a> {
+    pub machine: &'a str,
+    pub name: &'a str,
+    pub session: &'a SessionInfo,
+    pub happened: &'static str,
+}
+
+/// Who is told the [`News`].
+type Told = Box<dyn Fn(News) + Send + Sync>;
+
+/// What happened to a session between two lists of its machine, which
+/// `was` and now `is` like this: as the coordinator hears of those here.
+fn happened(was: Option<&SessionInfo>, is: &SessionInfo) -> Option<&'static str> {
+    let did = was.and_then(|was| was.activity);
+    let asks = |it: &SessionInfo| {
+        let question = it.question.as_ref().map(|question| question.id.clone());
+        (it.activity == Some(Activity::Waiting)).then_some(question)
+    };
+    match is.activity? {
+        Activity::Error if did != Some(Activity::Error) => Some("failed: its agent stopped"),
+        Activity::Waiting if was.and_then(asks) != asks(is) => Some("asks a question"),
+        Activity::Idle if is.interrupted && !was.is_some_and(|was| was.interrupted) => {
+            Some("was cut short: its server stopped while it worked")
+        }
+        Activity::Idle if matches!(did, Some(Activity::Working | Activity::Waiting)) => {
+            Some("finished its turn")
+        }
+        _ => None,
+    }
+}
+
 struct Peer {
     relay: Connection,
     bot_definitions: bool,
@@ -302,6 +335,8 @@ struct Peer {
     theme: bool,
     agents: bool,
     answers_listed: bool,
+    /// It takes what this machine's coordinator asks.
+    coordinated: bool,
 }
 
 /// One machine the hub keeps connected.
@@ -403,6 +438,17 @@ impl Link {
                         "that machine's server is too old to run other agents; update it".into(),
                     ));
                 }
+                // One too old would close it whatever it does.
+                if matches!(
+                    message["type"].as_str(),
+                    Some("close" | "hibernate" | "resources")
+                ) && !peer.coordinated
+                {
+                    self.pending.lock().unwrap().remove(id);
+                    return Err(Failure::Unsupported(
+                        "that machine's server is too old for this; update it".into(),
+                    ));
+                }
                 let allowed = match message["type"].as_str() {
                     Some("bot_list" | "bot_create") => peer.bot_definitions,
                     Some("bot_assignment_list" | "bot_assignment_submit") => peer.bot_assignments,
@@ -442,12 +488,14 @@ pub struct Hub {
     viewers: Mutex<Vec<Weak<Viewer>>>,
     /// What the sessions, their subagents and the user told each other.
     post: Mutex<letters::Post>,
+    told: Told,
     counter: AtomicU64,
 }
 
 impl Hub {
-    /// Start keeping this machine and those of `machines` connected.
-    pub fn start(paths: Paths, instance: String, machines: &[Value]) -> Arc<Self> {
+    /// Start keeping this machine and those of `machines` connected; `told`
+    /// hears what happens to the sessions of the others.
+    pub fn start(paths: Paths, instance: String, machines: &[Value], told: Told) -> Arc<Self> {
         let hub = Arc::new(Self {
             paths,
             instance,
@@ -456,6 +504,7 @@ impl Hub {
             watchers: Mutex::default(),
             viewers: Mutex::default(),
             post: Mutex::default(),
+            told,
             counter: AtomicU64::new(0),
         });
         hub.spawn(THIS.into(), String::new(), Target::This);
@@ -1163,6 +1212,55 @@ impl Hub {
         Err(Failure::Unreachable(format!("{name} is not reachable")))
     }
 
+    /// Close `session` on `machine` only when it has nothing to do there and
+    /// nobody has it open; why not, otherwise.
+    pub fn close_if_idle(&self, machine: &str, session: &str) -> Result<(), Failure> {
+        let id = self.next("close");
+        self.done(machine, &id, &wire::close_if_idle(&id, session))
+    }
+
+    /// Put `session` on `machine` to sleep; why not, otherwise.
+    pub fn hibernate(&self, machine: &str, session: &str) -> Result<(), Failure> {
+        let id = self.next("hibernate");
+        self.done(machine, &id, &wire::hibernate_answered(&id, session))
+    }
+
+    fn done(&self, machine: &str, id: &str, message: &Value) -> Result<(), Failure> {
+        let reply = self.link(machine)?.ask(id, message)?;
+        match reply["type"].as_str() {
+            Some("done") => Ok(()),
+            _ => Err(refusal(&reply)),
+        }
+    }
+
+    /// What `machine` and its sessions use.
+    pub fn resources(&self, machine: &str) -> Result<Value, Failure> {
+        let id = self.next("resources");
+        let mut reply = self.link(machine)?.ask(&id, &wire::resources(&id))?;
+        match reply["type"].as_str() {
+            Some("resources") => Ok(reply["resources"].take()),
+            _ => Err(refusal(&reply)),
+        }
+    }
+
+    /// Why `machine` can't be asked anything now, if it can't.
+    pub fn reached(&self, machine: &str) -> Result<(), Failure> {
+        let link = self.link(machine)?;
+        if link.seen.lock().unwrap().status == Status::Connected {
+            return Ok(());
+        }
+        let name = link.name.lock().unwrap().clone();
+        Err(Failure::Unreachable(format!("{name} can't be reached now")))
+    }
+
+    /// `session` as `machine` last listed it.
+    pub fn listed(&self, machine: &str, session: &str) -> Option<SessionInfo> {
+        let link = self.link(machine).ok()?;
+        let seen = link.seen.lock().unwrap();
+        let mut sessions = seen.sessions.iter();
+        sessions.find(|listed| listed.id == session).cloned()
+    }
+
     /// `session` as `machine` last listed it, when it neither works nor waits
     /// for an answer: what would take its agent's conversation away is refused
     /// otherwise.
@@ -1480,6 +1578,7 @@ fn keep(hub: &Weak<Hub>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
                     theme: wire::supports_theme(&hello),
                     agents: wire::supports_agents(&hello),
                     answers_listed: plain::answers_listed(&hello),
+                    coordinated: wire::takes_coordinator(&hello),
                 });
                 if link.stopped.load(Ordering::SeqCst) {
                     link.connection.lock().unwrap().take();
@@ -1532,11 +1631,26 @@ fn heard(hub: &Weak<Hub>, link: &Link, message: &Value) {
         // A list that only brings a message isn't sent to the phones again.
         let sessions = message["sessions"].as_array().into_iter().flatten();
         let mut brings = sessions.filter(|entry| entry["messages"].is_array());
+        let news = now.sessions.iter().filter(|_| link.target != Target::This);
+        let news = news.filter_map(|is| {
+            let was = seen.sessions.iter().find(|was| was.id == is.id);
+            Some((is.clone(), happened(was, is)?))
+        });
+        let news: Vec<_> = news.collect();
         if brings.next().is_none() || !now.same_but_since(&seen) {
             *seen = now;
         }
         drop(seen);
         if let Some(hub) = hub.upgrade() {
+            let name = link.name.lock().unwrap().clone();
+            for (session, happened) in &news {
+                (hub.told)(News {
+                    machine: &link.id,
+                    name: &name,
+                    session,
+                    happened,
+                });
+            }
             hub.take_letters(&link.id, message);
             hub.changed();
         }
@@ -1755,6 +1869,45 @@ mod tests {
             activity: Some(activity),
             since: Some(500),
             ..SessionInfo::named(id, id)
+        }
+    }
+
+    #[test]
+    fn two_lists_of_a_machine_say_what_happened_to_a_session() {
+        let [working, idle, waiting, error] = [
+            Activity::Working,
+            Activity::Idle,
+            Activity::Waiting,
+            Activity::Error,
+        ]
+        .map(|activity| session("s", activity));
+        let asks = |id: &str| {
+            let list = json!({"type": "sessions", "sessions": [{"id": "s", "title": "s",
+                "state": "waiting", "question": {"id": id, "method": "confirm", "title": "Go?"}}]});
+            wire::parse_sessions(&list).remove(0)
+        };
+        let cut = SessionInfo {
+            interrupted: true,
+            ..idle.clone()
+        };
+        let (finished, asked) = (Some("finished its turn"), Some("asks a question"));
+        let cut_short = Some("was cut short: its server stopped while it worked");
+        for (was, is, told) in [
+            (Some(&working), &idle, finished),
+            (Some(&waiting), &idle, finished),
+            (Some(&idle), &idle, None),
+            (None, &idle, None),
+            (Some(&idle), &working, None),
+            (Some(&working), &waiting, asked),
+            (Some(&asks("1")), &asks("1"), None),
+            (Some(&asks("1")), &asks("2"), asked),
+            (None, &asks("1"), asked),
+            (Some(&working), &error, Some("failed: its agent stopped")),
+            (Some(&error), &error, None),
+            (Some(&working), &cut, cut_short),
+            (Some(&cut), &cut, None),
+        ] {
+            assert_eq!(happened(was, is), told, "{was:?} {is:?}");
         }
     }
 
