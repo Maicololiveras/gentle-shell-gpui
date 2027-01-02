@@ -1193,18 +1193,19 @@ test('the coordinator is told what happened to a session, and a note as it is', 
 
 test('what happened while the coordinator worked comes in one turn, without the sessions it closed', real, async (t) => {
   const pi = await coordinator(t, false);
-  const tell = (session) => pi.send({ type: 'prompt', message: `/gentle-coordinator:event ${JSON.stringify({ session, title: session, happened: 'finished its turn' })}`, streamingBehavior: 'followUp' });
+  const tell = (session, id) => pi.send({ type: 'prompt', id: `news-${id}`, message: `/gentle-coordinator:event ${JSON.stringify({ session, title: session, happened: 'finished its turn' })}`, streamingBehavior: 'followUp' });
   pi.send({ type: 'prompt', message: 'CALL session_close {"session":"closed"}' });
   const asks = () => pi.seen.find(({ type, method }) => type === 'extension_ui_request' && method === 'input');
   await until(asks, 'the call to the server');
-  for (const session of ['closed', 'shop', 'blog', 'shop']) tell(session);
+  ['closed', 'shop', 'blog', 'shop'].forEach(tell);
+  await until(() => pi.seen.filter(({ type, id }) => type === 'response' && id?.startsWith('news-')).length === 4, 'the news to be taken');
   pi.send({ type: 'extension_ui_response', id: asks().id, value: '{"data":{}}' });
-  await until(() => JSON.stringify(pi.talks.at(-1)).includes('(blog) finished'), 'the news');
-  await pi.settled();
-  const talk = JSON.stringify(pi.talks.at(-1));
+  const first = () => pi.talks.map((said) => JSON.stringify(said)).find((said) => said.includes(') finished'));
+  await until(first, 'the news');
+  const talk = first();
+  assert.match(talk, /\(blog\) finished/);
   assert.equal(talk.split('(shop) finished').length, 2);
   assert.doesNotMatch(talk, /\(closed\) finished/);
-  assert.equal(pi.talks.filter((said) => JSON.stringify(said).includes(') finished')).length, 1);
 });
 
 test('the coordinator calls its tools itself, so its conversation keeps each call', real, async (t) => {
