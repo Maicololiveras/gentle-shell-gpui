@@ -1311,6 +1311,8 @@
   "session.trust.no": "Don't trust",
   "session.trust.open": "Trust and open",
   "session.trust.do_not_open": "Don't open",
+  "session.talk.start": "Talk: it listens, and reads its answers aloud",
+  "session.talk.end": "End the conversation (Esc)",
   "session.voice.tooltip": "Voice dictation",
   "session.voice.hold_tooltip": "Voice dictation. Hold the keys to talk",
   "session.voice.stop_tooltip": "Stop and transcribe",

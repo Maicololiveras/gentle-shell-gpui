@@ -52,6 +52,7 @@ use gentle_core::commands::Screen;
 
 mod actions;
 mod all_sessions;
+pub(crate) use all_sessions::follows_coordinator;
 mod badge;
 mod browser_pane;
 mod close_session;

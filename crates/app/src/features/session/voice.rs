@@ -461,6 +461,9 @@ impl SessionView {
     /// anything else Esc would stop (the abort chain's close step). The
     /// provisional region leaves with it; the user's draft stays.
     pub(super) fn voice_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.end_talk(cx) {
+            return true;
+        }
         let can_cancel = match &self.borrowed {
             Some(voice) => voice
                 .lender

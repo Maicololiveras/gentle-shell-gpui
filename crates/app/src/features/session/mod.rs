@@ -57,6 +57,7 @@ mod rpc;
 mod sleep;
 mod state;
 mod submit;
+mod talk;
 pub mod thinking_view;
 pub mod todo_style;
 mod view;
@@ -353,6 +354,8 @@ pub struct SessionView {
     /// A send while recording cut the transcription: its final text is
     /// committed over the provisional region and auto-submitted once.
     voice_send_pending: bool,
+    /// Talking with it, hands free.
+    talk: Option<talk::Talk>,
     /// Voice is writing the composer right now: its own Change events must
     /// not detach the provisional region.
     voice_writing: bool,
@@ -730,6 +733,7 @@ impl SessionView {
             composer_focused: false,
             voice_provisional: Default::default(),
             voice_send_pending: false,
+            talk: None,
             voice_writing: false,
             voice_lent: None,
             voice_peers: None,

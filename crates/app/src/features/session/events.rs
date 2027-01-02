@@ -293,6 +293,7 @@ impl SessionView {
             self.desktop.set_turn_ended();
             self.live.unseen = None;
             self.refresh_stats(cx);
+            self.talk_settled(event["aborted"] == true, cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
                 self.identity.finished();

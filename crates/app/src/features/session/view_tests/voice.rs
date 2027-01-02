@@ -1152,3 +1152,62 @@ fn repeating_the_live_text_after_it_keeps_what_was_typed(cx: &mut TestAppContext
     feed(&view, cx, &partial_event(4, "no puedo"));
     assert_eq!(composer_text(&view, cx), "no puedo no!");
 }
+
+/// What is said is sent after a pause, its answer is read, and it listens
+/// again until Esc.
+#[cfg(unix)]
+#[gpui::test]
+fn talking_sends_after_a_pause_reads_the_answer_and_listens_again(cx: &mut TestAppContext) {
+    use super::super::talk::Talk;
+    let (view, cx) = voice_tab(true, cx);
+    occupy(&view, cx);
+    view.update(cx, |view, cx| view.toggle_talk(cx));
+    let (id, method) = pump(&view, cx);
+    assert_eq!(method, "voice_start");
+    answer(&view, cx, &id, json!({"ok": true}));
+    feed(&view, cx, &event(2, status(true, true, false)));
+
+    occupy(&view, cx);
+    let wait = |cx: &mut VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    wait(cx, 5000);
+    feed(&view, cx, &partial_event(3, "how is"));
+    wait(cx, 1000);
+    feed(&view, cx, &partial_event(4, "how is it going"));
+    wait(cx, 1000);
+    let cut = |view: &SessionView, _: &gpui_kit::App| view.voice_send_pending;
+    assert!(!view.read_with(cx, cut), "still talking");
+    wait(cx, 600);
+    assert!(view.read_with(cx, cut));
+    let (id, method) = pump(&view, cx);
+    assert_eq!(method, "voice_stop");
+    answer(&view, cx, &id, json!({"ok": true}));
+    feed(&view, cx, &final_event(5, "how is it going?"));
+    assert!(view.read_with(cx, |view, _| matches!(view.talk, Some(Talk::Waiting(None)))));
+
+    occupy(&view, cx);
+    for event in [
+        json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": "All good."}]}}),
+        json!({"type": "agent_settled"}),
+    ] {
+        view.update_in(cx, |view, window, cx| {
+            view.stream_batch([pi_rpc::Incoming::Event(event)], window, cx);
+        });
+    }
+    assert!(view.read_with(cx, |view, _| matches!(view.talk, Some(Talk::Speaking(_)))));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !view.read_with(cx, |view, _| matches!(view.talk, Some(Talk::Listening(_)))) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "it never listened again"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        wait(cx, 100);
+    }
+    view.update(cx, |view, cx| assert!(view.voice_escape(cx)));
+    assert!(view.read_with(cx, |view, cx| !view.talking() && !view.dictating(cx)));
+}

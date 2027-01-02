@@ -550,6 +550,7 @@ impl SessionView {
     }
 
     pub(super) fn apply_dictated(&mut self, told: &super::voice::Dictated, cx: &mut Context<Self>) {
+        self.talk_heard(told, cx);
         if let Some(report) = &told.report {
             self.transcript.notice(NoticeLevel::Warning, report.clone());
         }

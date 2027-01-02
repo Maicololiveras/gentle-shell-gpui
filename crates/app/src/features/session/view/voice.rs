@@ -43,6 +43,30 @@ impl SessionView {
         source.voice_button("session.voice.hold_tooltip", |button, _| button, toggle, cx)
     }
 
+    /// Beside it, the one that talks with the coordinator.
+    pub(super) fn render_talk_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_talk(cx) {
+            return None;
+        }
+        let talks = self.talking();
+        let tip = match talks {
+            true => "session.talk.end",
+            false => "session.talk.start",
+        };
+        let button = ActionButton::new("talk")
+            .small()
+            .rounded_full()
+            .icon(Icon::new(IconName::AudioLines))
+            .large_icon()
+            .tooltip(language::text(cx, tip))
+            .debug_selector(|| "talk-button".into())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_talk(cx)));
+        Some(match talks {
+            true => button.danger().into_any_element(),
+            false => button.into_any_element(),
+        })
+    }
+
     /// That button for any input, which `toggle`s its own dictation. `idle`
     /// is the text that says what it does.
     pub(crate) fn voice_button(

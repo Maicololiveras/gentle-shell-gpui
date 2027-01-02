@@ -609,7 +609,8 @@ impl SessionView {
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
         // The mic toggle beside send, when a microphone is available.
-        let voice = self.render_voice_button(cx);
+        let voice = [self.render_talk_button(cx), self.render_voice_button(cx)];
+        let voice = voice.into_iter().flatten();
         let plan = self.render_plan_limits_chip(legacy_chips_shown, narrow, cx);
         // Claude reports its windows with a response, not at process startup:
         // a turn that ended without them leaves nothing to wait for.

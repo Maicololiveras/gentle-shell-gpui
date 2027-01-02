@@ -64,7 +64,7 @@ pub(super) fn is_coordinator(machine: &str, session: &str, cx: &App) -> bool {
     session == COORDINATOR && remote::is_this_computer(machine, cx)
 }
 
-pub(super) fn follows_coordinator(agent: &SessionView, cx: &App) -> bool {
+pub(crate) fn follows_coordinator(agent: &SessionView, cx: &App) -> bool {
     let at = agent.remote_session();
     at.is_some_and(|at| is_coordinator(&at.machine, &at.session, cx))
 }
