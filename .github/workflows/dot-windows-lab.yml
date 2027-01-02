@@ -14,12 +14,12 @@ jobs:
   windows:
     if: github.repository == 'Maicololiveras/gentle-shell-gpui'
     name: ${{ matrix.check }}
-    runs-on: windows-latest
+    runs-on: ${{ startsWith(matrix.check, 'mac-') && 'macos-latest' || 'windows-latest' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        check: [lint, test, build]
+        check: [lint, test, build, mac-lint, mac-test]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,11 +32,11 @@ jobs:
         run: cargo fmt --all -- --check
       - if: matrix.check == 'lint'
         run: node scripts/check-locales.mjs
-      - if: matrix.check == 'lint'
+      - if: endsWith(matrix.check, 'lint')
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: matrix.check == 'lint'
         run: cargo clippy -p gentle-shell-gpui --all-targets --locked --features driver -- -D warnings
-      - if: matrix.check == 'test'
+      - if: endsWith(matrix.check, 'test')
         run: cargo test --workspace --locked --no-fail-fast
       - if: matrix.check == 'build'
         run: cargo build --locked -p gentle-shell-gpui -p gentle-shell-server
