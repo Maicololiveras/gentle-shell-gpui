@@ -11355,3 +11355,47 @@ test('Stats goes on to the next session when one fails, and tells why only when 
   // One that has it and can't say it isn't one without it.
   assert.match(await shown('e', 'broken', 'none'), /broken has none/);
 });
+
+// A browser that hears and speaks: each ear it opens, and what it says.
+function hearsAndSpeaks(t) {
+  const ears = [];
+  const said = [];
+  globalThis.webkitSpeechRecognition = class {
+    constructor() { ears.push(this); }
+    start() { this.started = true; }
+    abort() { this.aborted = true; }
+  };
+  globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  globalThis.speechSynthesis = { speak: (words) => said.push(words), cancel() {} };
+  t.after(() => { for (const name of ['webkitSpeechRecognition', 'SpeechSynthesisUtterance', 'speechSynthesis']) delete globalThis[name]; });
+  return { ears, said };
+}
+
+test('the conversation with Gentle goes on aloud: it hears, sends, reads the answer and hears again', async (t) => {
+  const { ears, said } = hearsAndSpeaks(t);
+  const { root, stream } = conversationOf(t, { id: 'coordinator', state: 'idle', title: 'Gentle', cwd: '/w' });
+  stream.fire('snapshot', { messages: [], state: { isStreaming: false }, questions: [] });
+  await settle();
+  const sent = () => globalThis.fetch.mock.calls.filter(({ arguments: [path] }) => path === 'api/command')
+    .map(({ arguments: [, request] }) => JSON.parse(request.body).command).filter(({ type }) => type === 'prompt').map(({ message }) => message);
+  await buttonNamed(root, 'Talk with Gentle').click();
+  assert.equal(ears.length, 1);
+  ears[0].onresult({ results: [[{ transcript: 'how is it going' }]] });
+  await ears[0].onend();
+  assert.deepEqual(sent(), ['how is it going']);
+  const answer = { role: 'assistant', content: [{ type: 'text', text: '**All good**' }] };
+  for (const record of [{ type: 'message_start', message: answer }, { type: 'message_end', message: answer }, { type: 'agent_settled' }]) stream.fire('record', record);
+  await settle();
+  assert.equal(said.at(-1).text, 'All good');
+  said.at(-1).onend();
+  assert.equal(ears.length, 2, 'it hears again');
+  ears[1].onerror({ error: 'not-allowed' });
+  assert.match(root.textContent, /didn’t let it listen/);
+  assert.ok(buttonNamed(root, 'Talk with Gentle'), 'over');
+});
+
+test('only Gentle’s conversation offers to talk', async (t) => {
+  hearsAndSpeaks(t);
+  const { root } = conversationOf(t, { id: 's1', state: 'idle', title: 'Other', cwd: '/w' });
+  assert.equal(buttonNamed(root, 'Talk with Gentle'), undefined);
+});

@@ -919,6 +919,7 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 /* The composer's images and bar of options */
 .attach { width: 44px; height: 44px; display: grid; place-items: center; flex: none; color: var(--muted); border-radius: var(--row-radius) }
 .attach:hover:not(:disabled) { color: var(--fg); background: var(--hover) }
+.talk.on { color: var(--error) }
 .thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
 .thumbs li { position: relative; flex: none; padding: 6px 6px 0 0 }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }

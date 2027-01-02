@@ -629,6 +629,70 @@ function pasteButton(take, say, whom) {
 }
 const pastedFiles = (event) => [...(event.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
 
+// `text` as it is read aloud: no code, addresses nor marks.
+export const spoken = (text) => text
+  .replace(/```[\s\S]*?(```|$)|\]\([^)]*\)|https?:\/\/\S+|^\s*[-*+>#|]+\s|[`*#[|]/gm, ' ').trim();
+
+// A conversation aloud, with the browser's own ears and voice: it hears until
+// a pause, `send`s that, reads the answer it is `told` and hears again, until
+// it ends. `say` why it ended, and `draw` it. None where the browser can't.
+function conversationAloud({ send, say, draw }) {
+  const Ears = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+  const mouth = globalThis.speechSynthesis;
+  if (!Ears || !mouth) return null;
+  let ears = null;
+  let on = false;
+  let waits = false;
+  function end(why = '') {
+    if (!on) return;
+    on = false;
+    waits = false;
+    ears?.abort();
+    mouth.cancel();
+    say(why);
+    draw();
+  }
+  function hear() {
+    const now = ears = new Ears();
+    let heard = '';
+    now.lang = navigator.language;
+    now.onresult = ({ results }) => { heard = [...results].map(([best]) => best.transcript).join(' ').trim(); };
+    now.onerror = ({ error }) => { if (ears === now) end(error === 'not-allowed' || error === 'service-not-allowed' ? ui('talk_not_allowed') : ''); };
+    now.onend = async () => {
+      if (!on || ears !== now) return;
+      if (!heard) return end();
+      waits = true;
+      if (!await send(heard)) end();
+    };
+    try {
+      now.start();
+    } catch {
+      end(ui('talk_not_allowed'));
+    }
+  }
+  return {
+    get on() { return on; },
+    end,
+    toggle() {
+      if (on) return end();
+      on = true;
+      say('');
+      // A phone speaks later only if it began to with a tap.
+      mouth.speak(new SpeechSynthesisUtterance(''));
+      hear();
+      draw();
+    },
+    told(text) {
+      if (!on || !waits) return;
+      waits = false;
+      const words = new SpeechSynthesisUtterance(spoken(text));
+      words.lang = navigator.language;
+      words.onend = words.onerror = () => { if (on) hear(); };
+      mouth.speak(words);
+    },
+  };
+}
+
 // The image `n` waiting to be sent, and the button that takes it out.
 const imageThumb = (image, n, remove) => h('li', {}, h('img', { src: image.url, alt: ui('image_n', { n }) }),
   h('button', { class: 'x', type: 'button', 'aria-label': ui('remove_image_n', { n }), onclick: remove }, icon('x')));
@@ -4755,11 +4819,24 @@ export function conversation(machineId, sessionId) {
     }
   } }, icon('up'));
   const sendError = h('p', { class: 'err', role: 'alert' });
+  const aloud = sessionId === 'coordinator' ? conversationAloud({
+    async send(heard) {
+      input.value = joined([input.value, heard]);
+      await send();
+      return !sendError.textContent;
+    },
+    say(why) { sendError.textContent = why; },
+    draw() {
+      talkButton.classList.toggle('on', aloud.on);
+      talkButton.setAttribute('aria-label', ui(aloud.on ? 'talk_end' : 'talk_start'));
+    },
+  }) : null;
+  const talkButton = aloud && h('button', { class: 'attach talk', type: 'button', 'aria-label': ui('talk_start'), onclick: () => aloud.toggle() }, icon('mic'));
   const form = h('form', { class: 'composer', onsubmit: (e) => {
     e.preventDefault();
     send();
   } }, thumbs, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input,
-    h('div', { class: 'ft' }, attachButton, pasteButton(attach, (why) => { sendError.textContent = why; }), chips, more, act)), sendError, picker);
+    h('div', { class: 'ft' }, attachButton, pasteButton(attach, (why) => { sendError.textContent = why; }), chips, more, talkButton, act)), sendError, picker);
 
   const detailsButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('details_label'), onclick: showDetails }, icon('more'));
   mount.replaceChildren(
@@ -6230,6 +6307,10 @@ export function conversation(machineId, sessionId) {
         schedule();
         if (r?.widgetKey === 'gentle-run-agents') hearRunAgents(r);
         if (r?.widgetKey === 'gentle-desktop-rpc') hearDesktop(r);
+        if (r?.type === 'agent_settled') {
+          const answer = c.items.findLast((item) => item.kind === 'assistant');
+          aloud?.told(answer ? textOf(answer.blocks) : '');
+        }
         if (r?.type === 'agent_settled' || r?.type === 'compaction_end') refreshAll();
         else if (r?.type === 'tool_execution_end' && /^(subagent|job|bash)/.test(c.tools.get(r.toolCallId)?.name || '')) refreshDesktop();
       },
@@ -6368,6 +6449,7 @@ export function conversation(machineId, sessionId) {
     readProfile,
     drawBar,
     leave() {
+      aloud?.end();
       left = true;
       // Not the text on its way: it comes back only if it is refused.
       keepUnsent(input.value.trim() === c.sendingText ? '' : input.value, files.filter((file) => !sending.includes(file)));
