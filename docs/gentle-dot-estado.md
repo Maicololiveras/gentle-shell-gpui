@@ -133,10 +133,10 @@ Crear sesiones y consultar sus estados ya lo resuelve Gentle, en el PR #2184.
 
 ## Qué falta para terminar el concepto
 
-1. **Los tres modos de trabajo**, que se activan según la tarea. Maik los tiene pensados y los va a agregar acá.
+1. **Los [tres modos de trabajo](gentle-dot-plan.md#los-tres-modos-de-trabajo)**: «Encargate vos», «Preguntame siempre» y «Solo lo importante». Están definidos, sin construir.
 2. **Modo en vivo:** decir «hey Dot», que aparezca la burbuja, conversar por voz y que responda hablando. Hoy hay dictado con botón y lectura en voz alta. Ver #1432 y #1459.
 3. **Ver la pantalla y ayudar en ella**, en la PC y en el teléfono. En la PC hay una base con la herramienta de pantalla; en el teléfono no hay nada.
-4. **Responder las preguntas desde Dot.** Hoy lleva a la pregunta original. La respuesta siempre la elige la persona.
+4. **Responder las preguntas desde Dot.** Hoy lleva a la pregunta original. Quién la responde depende del modo.
 5. **Avisar en el chat cuando un encargo termina**, y que los encargos y recordatorios sobrevivan a cerrar la app o reiniciar la PC.
 6. **Conectar el primer día** y probarlo.
 7. **Avisos con la app del teléfono cerrada**, y el botón de audio.

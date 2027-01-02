@@ -12,7 +12,7 @@ Este documento reúne **lo que Maik pensó para Dot, esté hecho o no**. Lo que 
 2. **La persona pide algo:** «arreglá los tests de este proyecto» o «creá un proyecto nuevo para esto».
 3. **Dot abre el proyecto**, o lo crea desde cero, arranca un agente y le pasa el trabajo. Puede llevar varios a la vez.
 4. **Lo sigue sin gastar tokens**, con los estados que ya tiene el Command center.
-5. **Si un agente pregunta algo**, Dot le lleva la pregunta original a la persona, en la PC o en el teléfono, y le devuelve al agente la respuesta elegida.
+5. **Si un agente pregunta algo**, Dot la responde o le lleva la pregunta original a la persona, según el [modo](#los-tres-modos-de-trabajo). En la PC o en el teléfono, le devuelve al agente la respuesta elegida.
 6. **Cuando termina**, Dot comprueba el resultado y recién ahí avisa.
 7. **Lo que vale la pena recordar** queda en una tarjeta de memoria.
 
@@ -25,7 +25,7 @@ Este documento reúne **lo que Maik pensó para Dot, esté hecho o no**. Lo que 
 | Crear y abrir proyectos | Con un agente y el trabajo ya encargado | 🟡 Gentle Shell ya lo permite con el comando `gsd`; el prototipo solo usa sesiones abiertas |
 | Seguir lo que encarga | Trabajos, bots y sesiones. Usa un modelo solo cuando hace falta pensar | 🟡 Lee los estados; falta un registro que sobreviva a cerrar la app |
 | Llevar y traer preguntas | Un buzón de ida y vuelta con cada sesión, con confirmación de entrega | 🟡 Lleva a la pregunta. El buzón se probó solo como algo temporal |
-| No decidir por la persona | Un aviso no aprueba nada. La respuesta siempre la elige la persona | ✅ |
+| Decidir solo lo que le toca | Un aviso no aprueba nada. Quién responde depende del [modo](#los-tres-modos-de-trabajo) | 🟡 Hoy siempre responde la persona |
 | Recordar | Identidad, preferencias, decisiones y trabajos, en tarjetas de Engram | ✅ |
 | Manejar bots y horarios | Crearlos, darles trabajo y programarlos | ✅ |
 | Usar correo, calendario y archivos | Con permiso en cada uso, y siguiendo hilos pendientes | 🟡 |
@@ -48,7 +48,25 @@ Después se corrige hablando: «eso ya no lo hacemos así», «acordate de esto 
 
 ## Los tres modos de trabajo
 
-Dot debe tener tres modos que **se activan solos según la tarea pedida**. Todavía no están definidos por escrito: **los va a agregar Maik**. Nadie debería construirlos antes de eso.
+Definen **cuánto decide Dot sin preguntar**. Los definió Maik; todavía no están construidos.
+
+| Modo | Qué hace Dot | Quién responde las preguntas de las sesiones |
+|---|---|---|
+| **Encargate vos** | Recibe el trabajo, lo delega y lo termina. Avisa al final | Dot |
+| **Preguntame siempre** | Consulta cada decisión antes de seguir | La persona |
+| **Solo lo importante** | Se encarga y consulta únicamente lo importante | Dot, salvo lo importante |
+
+Se activan **según la tarea pedida**. Cómo elegirlos es una **propuesta, a confirmar**:
+
+- Si la persona lo dice («encargate», «preguntame todo»), manda eso, para ese encargo.
+- Si no dice nada, **Solo lo importante**.
+- **Encargate vos** para trabajo chico y fácil de deshacer, como arreglar un test.
+- **Preguntame siempre** para diseño, producto o algo que la persona quiere definir.
+- **Es importante** lo que Gentle ya consulta: borrar algo irrecuperable, credenciales, gastar dinero y publicar o integrar sin que se haya pedido. Se suma cambiar el alcance del encargo.
+
+**Ningún modo da permisos.** Aun en «Encargate vos», lo que la app protege con un permiso lo sigue pidiendo.
+
+**Con Gentle:** hoy se comporta parecido a «Solo lo importante», por sus instrucciones. Faltan los otros dos modos y poder elegirlos.
 
 ## Cómo encaja con Gentle
 
@@ -66,7 +84,7 @@ El [PR #2184](https://github.com/Gentleman-Programming/gentle-shell-gpui/pull/21
 | Estar a mano con la app minimizada | ⚪ Vive dentro de la app | **Burbuja, bandeja y atajo global** |
 | Hablar | 🟡 Manos libres en Mac y en el teléfono | **Lectura en voz alta en Windows** (`speech.rs`); falta la palabra de activación |
 
-**Una diferencia para decidir:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. Dot fue pensado para llevarle cada pregunta a la persona.
+**Una diferencia:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. Con los [tres modos](#los-tres-modos-de-trabajo), la persona elige cuánto delega.
 
 ### Gentle, probado en Windows
 
@@ -118,17 +136,17 @@ flowchart TD
 
 | Paso | Qué se suma | Punto de partida |
 |---|---|---|
-| 1 | Memoria de la persona y primer día | `companion/memory/`, `memory/client/onboarding.rs` |
-| 2 | Bots y horarios | `bots/dot.rs` |
-| 3 | Conectores con permiso por uso | `dot_permissions.rs`, `companion/actions.rs` |
-| 4 | Burbuja, bandeja y atajo | `companion/native/`, [rama de la burbuja](https://github.com/Maicololiveras/gentle-shell-gpui/tree/feat/1815-dot-bubble) |
-| 5 | Avisos del teléfono con la app cerrada | `server/src/hub/dot.rs` |
-| 6 | Voz en Windows, «hey Dot» y ayuda en pantalla | `chat_window/speech.rs`; lo demás falta |
+| 1 | Los tres modos de trabajo | Las instrucciones de Gentle, `coordinator.mjs` |
+| 2 | Memoria de la persona y primer día | `companion/memory/`, `memory/client/onboarding.rs` |
+| 3 | Bots y horarios | `bots/dot.rs` |
+| 4 | Conectores con permiso por uso | `dot_permissions.rs`, `companion/actions.rs` |
+| 5 | Burbuja, bandeja y atajo | `companion/native/`, [rama de la burbuja](https://github.com/Maicololiveras/gentle-shell-gpui/tree/feat/1815-dot-bubble) |
+| 6 | Avisos del teléfono con la app cerrada | `server/src/hub/dot.rs` |
+| 7 | Voz en Windows, «hey Dot» y ayuda en pantalla | `chat_window/speech.rs`; lo demás falta |
 
 Cada paso va en su propio PR, con sus permisos revisados aparte.
 
 ## Decisiones abiertas
 
-1. **Los tres modos de trabajo:** cuáles son y qué tarea activa cada uno. Los define Maik.
+1. **Cómo se elige cada modo:** confirmar la propuesta de arriba.
 2. **Un asistente o dos:** si Dot se une a Gentle o queda como conversación aparte (PR #2141).
-3. **Quién responde las preguntas de las sesiones:** el asistente cuando puede, o siempre la persona.
