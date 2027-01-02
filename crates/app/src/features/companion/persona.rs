@@ -46,7 +46,8 @@ pub(crate) struct Origin {
     pub host: AnyWindowHandle,
     pub dot: bool,
     pub dedicated: bool,
-    pub restricted: Option<gentle_core::dot_permissions::Features>,
+    /// The person's switches for the dedicated chat. Other chats have none.
+    pub access: Option<gentle_core::dot_permissions::Features>,
 }
 
 impl Origin {
@@ -56,12 +57,12 @@ impl Origin {
                 && now.host.window_id() == self.host.window_id()
                 && now.dot == self.dot
                 && now.dedicated == self.dedicated
-                && now.restricted == self.restricted
+                && now.access == self.access
         })
     }
 }
 
-/// Losing focus or entering presentation revokes capabilities, not the history limit.
+/// Losing focus revokes capabilities, not the history limit.
 pub(crate) fn inactive_answer(query: &PersonaQuery, cx: &App) -> serde_json::Value {
     if query.include_memory
         && let Some(source) = mcp_session(&query.session, cx)
@@ -85,12 +86,12 @@ pub(crate) fn context_only(query: &PersonaQuery, cx: &App) -> Option<serde_json:
 
 pub(crate) fn origin(query: &DotPersona, cx: &App) -> Option<Origin> {
     let mut caller = surface(query, cx)?;
-    if caller.dot && cx.global::<Surfaces>().private {
-        let access = super::permissions::features(caller.dedicated);
-        if !access.memory && !access.delegate {
-            return None;
-        }
-        caller.restricted = Some(access);
+    if caller.dedicated {
+        caller.access = Some(super::permissions::features(true));
+    } else if caller.dot && cx.global::<Surfaces>().private {
+        // What the bubble hides must not reach a borrowed chat either. Dot's own
+        // chat keeps its permissions: discretion is about display, not access.
+        return None;
     }
     Some(caller)
 }
@@ -131,7 +132,7 @@ fn surface(query: &DotPersona, cx: &App) -> Option<Origin> {
             host,
             dot,
             dedicated,
-            restricted: None,
+            access: None,
         })
 }
 

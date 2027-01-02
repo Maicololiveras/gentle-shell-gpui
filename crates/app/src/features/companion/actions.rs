@@ -12,6 +12,7 @@ use crate::{
     },
     shared::language::text,
 };
+use gentle_core::dot_permissions::Features;
 use gpui_kit::{App, Entity, PromptButton, PromptLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -247,6 +248,23 @@ impl Action {
     }
 }
 
+impl Action {
+    /// Whether the dedicated chat's switches leave this action on. Connectors,
+    /// bots and registration have their own rules, checked afterwards.
+    fn enabled(&self, access: Features) -> bool {
+        match self {
+            Self::Memory(_) => access.memory,
+            Self::Session(
+                SessionAction::ListSessions {}
+                | SessionAction::SendMessage { .. }
+                | SessionAction::ConfirmDelegation(_),
+            ) => access.delegate,
+            Self::Session(SessionAction::ConfirmMcp(_) | SessionAction::RegisterMcp { .. })
+            | Self::Bot(_) => true,
+        }
+    }
+}
+
 fn authorized(original: Policy, current: Policy, confirmed: bool) -> bool {
     original == current && (current == Policy::Allow || (current == Policy::Ask && confirmed))
 }
@@ -388,24 +406,17 @@ pub(crate) fn dispatch(request: DotRequest, reply: DotReply, expires: Instant, c
     let Some(caller) = persona::origin(&request.query, cx) else {
         return refuse("inactive");
     };
-    if let Some(access) = caller.restricted {
-        let allowed = match &action {
-            Action::Memory(_) => access.memory,
-            Action::Session(SessionAction::ListSessions {} | SessionAction::SendMessage { .. }) => {
-                access.delegate
-            }
-            _ => false,
-        };
-        if !allowed {
-            return refuse("denied");
-        }
+    if let Some(access) = caller.access
+        && !action.enabled(access)
+    {
+        return refuse("denied");
     }
     let source = caller.source.clone();
     let host = caller.host;
     let privacy_epoch = cx.global::<super::Surfaces>().privacy_epoch;
     if let Action::Session(SessionAction::RegisterMcp { name, url, dot }) = action {
         const TOOL: &str = "gentle_register_mcp";
-        if caller.dot != dot || cx.global::<super::Surfaces>().private {
+        if caller.dot != dot {
             return refuse("inactive");
         }
         let Some(binding) = source.read(cx).dot_draft_target() else {
@@ -418,7 +429,6 @@ pub(crate) fn dispatch(request: DotRequest, reply: DotReply, expires: Instant, c
         let valid = permissions::watch(None, None, dot, cx);
         let still_allowed = move |cx: &App| {
             valid.get()
-                && !cx.global::<super::Surfaces>().private
                 && cx.global::<super::Surfaces>().privacy_epoch == privacy_epoch
                 && caller.current(&request.query, cx)
                 && source.read(cx).dot_draft_matches(&binding)
@@ -480,7 +490,7 @@ pub(crate) fn dispatch(request: DotRequest, reply: DotReply, expires: Instant, c
         let revision = cx.global::<super::Surfaces>().revision;
         let request = std::sync::Arc::new(request);
         let check = request.clone();
-        let dedicated_only = caller.restricted.is_some();
+        let dedicated_only = caller.access.is_some();
         let current = move |cx: &App| {
             caller.current(&check.query, cx)
                 && cx.global::<super::Surfaces>().revision == revision

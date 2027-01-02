@@ -290,11 +290,6 @@ pub fn run(
                                 return;
                             }
                             let dedicated = caller.dedicated;
-                            // Work cards use the scoped action path, not the separate profile note.
-                            if caller.restricted.is_some() {
-                                let _ = reply.send(query.answer(true, dedicated, || None, None));
-                                return;
-                            }
                             let Some(note) = memory::approved_context() else {
                                 let _ = reply.send(query.answer(true, dedicated, || None, None));
                                 return;

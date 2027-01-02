@@ -56,6 +56,8 @@ struct Surfaces {
     candidate: Option<avatar::Appearance>,
     avatar_error: bool,
     avatar_request: u64,
+    /// The bubble and its panel hide titles and folders. Display only: what Dot
+    /// may do is decided in `permissions` and `persona::origin`.
     private: bool,
     privacy_epoch: u64,
     quick: Option<std::rc::Rc<inventory::Quick>>,
