@@ -1,6 +1,6 @@
 //! The palette and sidebar share one local editor. The native workspace snapshot
 //! resumes it; the bookmark is only a check, never a path to launch.
-use super::{PaneId, PaneKind, PaneTree, Tab, TabState, Workspace};
+use super::{PaneId, PaneKind, SavedPane, Tab, TabState, Workspace};
 use crate::shared::themes;
 use gentle_core::backend::Backend;
 use gpui_kit::{App, Context, Window};
@@ -31,13 +31,24 @@ fn matches_session(info: &SessionInfo, root: &Path, file: Option<&Path>) -> bool
 }
 
 // Local tabs can attach by server ID instead of resuming from the file.
-// Never let a stale ID override an otherwise valid file bookmark.
-fn verified_server(served: Option<&str>, root: &Path, file: Option<&Path>, cx: &App) -> bool {
+// Never let a stale ID override an otherwise valid file bookmark. Once the
+// agent itself `told` its file, a server that lists none contradicts nothing:
+// one whose agent was slow to start learns it later, and doesn't announce it.
+fn verified_server(
+    served: Option<&str>,
+    root: &Path,
+    file: Option<&Path>,
+    told: bool,
+    cx: &App,
+) -> bool {
     let Some(id) = served else { return true };
     crate::features::remote::this_computer(cx)
         .filter(|m| m.saved.is_this_machine() && m.sessions_known())
         .and_then(|m| m.sessions.iter().find(|s| s.id == id))
-        .is_some_and(|info| matches_session(info, root, file))
+        .is_some_and(|info| {
+            let file = file.filter(|_| !told || info.session_file.is_some());
+            matches_session(info, root, file)
+        })
 }
 
 fn fingerprint(root: &Path, file: &Path, live_id: Option<&str>) -> Option<Fingerprint> {
@@ -115,7 +126,9 @@ impl Workspace {
         let file = view
             .session_file()
             .or_else(|| view.launching_session().cloned());
-        if !verified_server(view.served(), root, file.as_deref(), cx) {
+        // The fingerprint below checks that the file is of the session it named.
+        let told = view.session_file().is_some() && view.pi_id().is_some();
+        if !verified_server(view.served(), root, file.as_deref(), told, cx) {
             return None;
         }
         // A new agent can report a path before writing its first message.
@@ -212,22 +225,27 @@ impl Workspace {
                 self.new_dot_tab(index, window, cx)?
             }
             (Some(index), None) => match self.unmarked_dot_tab(index, &root, cx)? {
-                Some(tab) => self.built_dot_tab(index, tab, window, cx)?,
+                Some(tab) => self.built_dot_pane(index, tab, 0, window, cx)?,
                 None => self.new_dot_tab(index, window, cx)?,
             },
             (existing, Some(key)) => {
-                // Never pick the active or newest tab. Require a unique match
-                // before building a dormant tab or changing the selection.
+                // Never pick the active or newest tab. Require a unique match,
+                // in a split tab too, before building a dormant tab or
+                // changing the selection.
                 let tabs = existing.map(|index| self.spaces[index].tabs.as_slice());
                 let tabs = tabs.unwrap_or_default();
-                let mut matching = (0..tabs.len())
-                    .filter(|&tab| self.dot_tab_key(&tabs[tab], &root, cx) == Some(Some(key)));
-                let tab = matching.next();
-                if matching.next().is_some() {
-                    return None;
+                let mut found = None;
+                for (tab, saved) in tabs.iter().enumerate() {
+                    for (leaf, own) in self.dot_pane_keys(saved, &root, cx).iter().enumerate() {
+                        if *own == Some(Some(key)) && found.replace((tab, leaf)).is_some() {
+                            return None;
+                        }
+                    }
                 }
-                match existing.zip(tab) {
-                    Some((index, tab)) => self.built_dot_tab(index, tab, window, cx)?,
+                match existing.zip(found) {
+                    Some((index, (tab, leaf))) => {
+                        self.built_dot_pane(index, tab, leaf, window, cx)?
+                    }
                     None => self.resume_dot(existing, &root, key, window, cx)?,
                 }
             }
@@ -247,31 +265,37 @@ impl Workspace {
         Some(())
     }
 
-    /// What `tab` is as Dot's: `None` when it can't be Dot's or its server
-    /// doesn't confirm it, `Some(None)` for an agent with nothing sent.
-    fn dot_tab_key(&self, tab: &Tab, root: &Path, cx: &App) -> Option<Option<Fingerprint>> {
-        match &tab.state {
-            TabState::Unbuilt(saved) => {
-                let PaneTree::Leaf(pane) = &saved.layout else {
-                    return None;
-                };
-                let file = pane.session.as_deref();
-                if pane.kind != PaneKind::Agent
-                    || pane.cwd != root
-                    || !verified_server(pane.served.as_deref(), root, file, cx)
-                {
-                    return None;
-                }
-                match file.filter(|file| file.exists()) {
-                    Some(file) => fingerprint(root, file, None).map(Some),
-                    None => Some(None),
-                }
+    /// What each pane of `tab` is as Dot's: `None` when it can't be Dot's or
+    /// its server doesn't confirm it, `Some(None)` for an agent with nothing
+    /// sent.
+    fn dot_pane_keys(&self, tab: &Tab, root: &Path, cx: &App) -> Vec<Option<Option<Fingerprint>>> {
+        let saved_key = |pane: &SavedPane| {
+            let file = pane.session.as_deref();
+            if pane.kind != PaneKind::Agent
+                || pane.cwd != root
+                || !verified_server(pane.served.as_deref(), root, file, false, cx)
+            {
+                return None;
             }
-            TabState::Built {
-                tree: PaneTree::Leaf(pane),
-                ..
-            } => self.dot_identity(root, *pane, cx).map(|(_, key)| key),
-            TabState::Built { .. } => None,
+            match file.filter(|file| file.exists()) {
+                Some(file) => fingerprint(root, file, None).map(Some),
+                None => Some(None),
+            }
+        };
+        match &tab.state {
+            TabState::Unbuilt(saved) => saved.layout.leaves().iter().map(saved_key).collect(),
+            TabState::Built { .. } => (tab.leaves().into_iter())
+                .map(|pane| self.dot_identity(root, pane, cx).map(|(_, key)| key))
+                .collect(),
+        }
+    }
+
+    /// [`Self::dot_pane_keys`] of a tab with one pane: nothing says which pane
+    /// of a split one is Dot's without a bookmark.
+    fn dot_tab_key(&self, tab: &Tab, root: &Path, cx: &App) -> Option<Option<Fingerprint>> {
+        match self.dot_pane_keys(tab, root, cx)[..] {
+            [key] => key,
+            _ => None,
         }
     }
 
@@ -305,15 +329,17 @@ impl Workspace {
         }
     }
 
-    fn built_dot_tab(
+    fn built_dot_pane(
         &mut self,
         index: usize,
         tab: usize,
+        leaf: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
         self.ensure_tab_built(index, tab, window, cx);
-        self.spaces[index].tabs.get(tab)?.focused()
+        let panes = self.spaces[index].tabs.get(tab)?.leaves();
+        panes.get(leaf).copied()
     }
 
     fn new_dot_tab(
@@ -354,6 +380,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::PaneTree;
     use super::*;
     use pi_rpc::remote::relay::Agent;
 
@@ -594,6 +621,91 @@ mod tests {
             ws.open_dot_in(&data, window, cx).unwrap();
             assert_eq!(ws.focused_pane(), Some(first));
             assert_eq!(ws.spaces[index].tabs.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn dot_opens_while_its_server_has_not_told_its_first_file(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::tab_panel::tests::with_workspace;
+        let scratch = crate::TestDir::new();
+        let data = dunce::canonicalize(&scratch.0).unwrap();
+        let root = data.join("dot-workspace");
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            ws.open_dot_in(&data, window, cx).unwrap();
+            let pane = ws.focused_pane().unwrap();
+            // Its agent was slow to start: the server listed it without a
+            // file, and tells nobody of the first one it learns later.
+            let mut listed = SessionInfo::named("local-dot", "Dot");
+            listed.cwd = Some(root.display().to_string());
+            let _peer = serve(listed, cx);
+            let file = data.join("conversation.jsonl");
+            let header = serde_json::json!({"type":"session", "id":"one", "cwd":root});
+            std::fs::write(&file, format!("{header}\n")).unwrap();
+            let agent = ws.pane_agent(pane, cx).unwrap();
+            agent.update(cx, |view, _| {
+                view.served_for_test("local-dot");
+                view.shows_for_test("one", file.clone());
+            });
+            let key = fingerprint(&root, &file, Some("one"));
+            assert!(key.is_some());
+            ws.save_dot_identity(cx).unwrap();
+            assert_eq!(read(&root), Some(key));
+            ws.open_dot_in(&data, window, cx).unwrap();
+            assert_eq!(ws.focused_pane(), Some(pane));
+
+            // Another conversation in its tab still isn't Dot's.
+            let header = serde_json::json!({"type":"session", "id":"two", "cwd":root});
+            std::fs::write(&file, format!("{header}\n")).unwrap();
+            assert!(ws.open_dot_in(&data, window, cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn dot_finds_its_bookmarked_conversation_in_a_split_tab(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::{SavedPane, SavedTab, SplitAxis, tab_panel::tests::with_workspace};
+        let scratch = crate::TestDir::new();
+        let data = dunce::canonicalize(&scratch.0).unwrap();
+        let root = data.join("dot-workspace");
+        std::fs::create_dir(&root).unwrap();
+        let file = data.join("conversation.jsonl");
+        let header = serde_json::json!({"type":"session", "id":"one", "cwd":root});
+        std::fs::write(&file, format!("{header}\n")).unwrap();
+        let key = fingerprint(&root, &file, None).unwrap();
+        themes::write_key(&bookmark(&root), "fingerprint", serde_json::json!(key)).unwrap();
+        with_workspace(cx, Vec::new(), 0, move |ws, window, cx| {
+            let agent = |session| {
+                Box::new(PaneTree::Leaf(SavedPane {
+                    kind: PaneKind::Agent,
+                    cwd: root.clone(),
+                    path: None,
+                    session,
+                    title: None,
+                    served: None,
+                    agent: None,
+                }))
+            };
+            let index = ws.add_workspace(None, root.clone(), cx);
+            ws.spaces[index].tabs.push(Tab {
+                id: 9001,
+                pinned: false,
+                state: TabState::Unbuilt(SavedTab {
+                    stamps: Default::default(),
+                    pinned: false,
+                    // The other pane had the keyboard.
+                    focused: 0,
+                    layout: PaneTree::Split {
+                        axis: SplitAxis::Horizontal,
+                        ratio: 0.5,
+                        first: agent(None),
+                        second: agent(Some(file.clone())),
+                    },
+                }),
+            });
+            ws.open_dot_in(&data, window, cx).unwrap();
+            let pane = ws.focused_pane().unwrap();
+            assert_eq!(ws.dot_identity(&root, pane, cx).unwrap().1, Some(key));
+            assert_eq!(ws.spaces[index].tabs.len(), 1);
+            assert_eq!(ws.spaces[index].tabs[0].leaves().len(), 2);
         });
     }
 
