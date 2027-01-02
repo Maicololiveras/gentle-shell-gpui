@@ -173,14 +173,12 @@ fn publish(book: Option<Book>, cx: &mut App) {
     });
 }
 
+/// Whether the bubble hides details. It never decides what Dot may do.
 fn private(cx: &App) -> bool {
     cx.try_global::<super::Surfaces>().is_none_or(|s| s.private)
 }
 
 pub(crate) fn phone_deadlines(cx: &App) -> Vec<i64> {
-    if private(cx) {
-        return vec![];
-    }
     let now = now_ms();
     cx.try_global::<Notebook>()
         .and_then(|n| n.book.as_ref())
@@ -261,8 +259,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        if private(cx)
-            || cx.global::<Notebook>().sharing
+        if cx.global::<Notebook>().sharing
             || path().and_then(|p| Book::load(&p).ok()).as_ref() != Some(&self.original)
         {
             self.message = Some("dot.memory_error");
@@ -283,8 +280,7 @@ impl Editor {
             });
             let _ = this.update(cx, |this, cx| {
                 // Never approve a different draft or overwrite a changed notebook.
-                if !private(cx)
-                    && let Some(note) = result
+                if let Some(note) = result
                     && this.note.read(cx).value().as_ref() == note
                 {
                     this.save(cx, |book| book.approve(note));
@@ -336,7 +332,6 @@ impl Render for Editor {
                         ActionButton::new("dot-memory-share")
                             .small()
                             .loading(sharing)
-                            .disabled(!shared && private(cx))
                             .label(share_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if shared {

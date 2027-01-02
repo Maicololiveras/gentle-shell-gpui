@@ -473,6 +473,39 @@ fn check_recall_scope(cx: &mut gpui_kit::TestAppContext, dedicated_only: bool, n
 }
 
 #[test]
+fn each_switch_only_stops_its_own_actions() {
+    use gentle_core::dot_permissions::Features;
+    let call = |op: &str, tool: &str| {
+        json!({"op":op,"tool":tool,"call_id":"a","dot":true,
+            "arguments":{"fields":[],"more":false}})
+    };
+    for (action, memory, delegate) in [
+        (json!({"op":"recall_dot","query":"agenda"}), true, false),
+        (json!({"op":"list_sessions"}), false, true),
+        (
+            json!({"op":"send_message","session":"1:1","text":"hi"}),
+            false,
+            true,
+        ),
+        (call("confirm_delegation", "subagent_run"), false, true),
+        (call("confirm_mcp", "mcp__mail__read"), false, false),
+        (json!({"op":"list_bots"}), false, false),
+    ] {
+        let parsed = Action::parse(action.clone()).unwrap();
+        for has_memory in [false, true] {
+            for has_delegate in [false, true] {
+                let access = Features {
+                    memory: has_memory,
+                    delegate: has_delegate,
+                };
+                let expected = (!memory || has_memory) && (!delegate || has_delegate);
+                assert_eq!(parsed.enabled(access), expected, "{action} {access:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn denial_and_permission_changes_win_over_pending_consent() {
     use Policy::*;
     assert!(authorized(Ask, Ask, true));

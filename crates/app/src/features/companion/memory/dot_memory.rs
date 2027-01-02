@@ -323,6 +323,8 @@ fn dot_memory_hides_due_count_in_private_mode(cx: &mut gpui_kit::TestAppContext)
         super::publish(Some(book), cx);
         assert!(super::private(cx));
         assert_eq!(super::due_count(cx), 0);
+        // A phone reminder carries no text, so it still goes out.
+        assert_eq!(super::phone_deadlines(cx), [60_000]);
         cx.global_mut::<Surfaces>().private = false;
         assert!(!super::private(cx));
         assert_eq!(super::due_count(cx), 1);

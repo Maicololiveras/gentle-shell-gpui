@@ -4714,7 +4714,7 @@ exec /bin/cat >/dev/null
         let project = query("project");
         let finish_dot = consent_backend(&dot, assistant.session_file.clone(), &mut main);
         let finish_project = consent_backend(&ordinary, project.session_file.clone(), &mut main);
-        let (central, other, private) = cx.update(|cx| {
+        let (central, other, discreet) = cx.update(|cx| {
             assert!(workspace.read(cx).is_dot_assistant(&dot, cx));
             assert!(dot.read(cx).detached_window().is_none());
             companion::presentation(false, cx);
@@ -4759,7 +4759,8 @@ exec /bin/cat >/dev/null
         finish_dot(&mut main);
         assert_eq!(other, (false, false, Some(false)));
         assert_eq!(central, (true, true, Some(true)));
-        assert_eq!(private, (false, false, None));
+        // Hiding details in the bubble leaves Dot's own chat its permissions.
+        assert_eq!(discreet, central);
     }
 
     #[cfg(windows)]
@@ -4871,7 +4872,6 @@ exec /bin/cat >/dev/null
         let (workspace, mut main, _, _) = agent_window(cx);
         let dot = main.update(|window, cx| {
             companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
-            companion::presentation(false, cx);
             workspace.update(cx, |ws, cx| {
                 ws.open_dot_from_sidebar(window, cx);
                 ws.active_session().unwrap()
@@ -4925,6 +4925,83 @@ exec /bin/cat >/dev/null
                 json!({"ok":false,"error":"denied_or_expired"})
             };
             assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        finish(&mut main);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn dot_switches_hold_without_blocking_connectors(cx: &mut TestAppContext) {
+        use crate::features::{companion, session::consent_backend};
+        use crate::platform::instance::{DotPersona, DotRequest};
+        use crate::shared::{language::text, themes};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        if isolated(
+            "features::workspace::view::tests::dot_switches_hold_without_blocking_connectors",
+        ) {
+            return;
+        }
+        let (workspace, mut main, _, _) = agent_window(cx);
+        let dot = main.update(|window, cx| {
+            companion::install(window.window_handle(), Some(workspace.downgrade()), cx);
+            workspace.update(cx, |ws, cx| {
+                ws.open_dot_from_sidebar(window, cx);
+                ws.active_session().unwrap()
+            })
+        });
+        let file = std::env::temp_dir().join("fixture_assistant.jsonl");
+        let finish = consent_backend(&dot, file.clone(), &mut main);
+        let list = json!({"op":"list_sessions"});
+        let run = consent_call("confirm_delegation", "subagent_run", "run", true);
+        for (delegate, discreet) in [(false, true), (false, false), (true, true), (true, false)] {
+            let path = themes::store_path().unwrap();
+            let features = json!({"memory":false,"delegate":delegate});
+            themes::write_key(&path, "gentleDotDedicatedFeatures", features).unwrap();
+            cx.update(|cx| companion::presentation(discreet, cx));
+            for (action, asks) in [
+                (&list, delegate),
+                (&run, delegate),
+                (&json!({"op":"recall_dot","query":"agenda"}), false),
+                (
+                    &consent_call("confirm_mcp", "mcp__mail__read", "read", true),
+                    true,
+                ),
+                (
+                    &json!({"op":"register_mcp","name":"work",
+                    "url":"https://example.invalid/mcp","dot":true}),
+                    true,
+                ),
+            ] {
+                let (request, _client) = DotRequest::connected(
+                    DotPersona {
+                        session_id: "assistant".into(),
+                        session_file: file.clone(),
+                    },
+                    action.clone(),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let expires = Instant::now() + Duration::from_secs(10);
+                cx.update(|cx| companion::actions::dispatch(request, tx, expires, cx));
+                cx.run_until_parked();
+                let case = format!("{action} delegate={delegate} discreet={discreet}");
+                assert_eq!(cx.has_pending_prompt(), asks, "{case}");
+                if asks {
+                    let key = if action["op"] == "register_mcp" {
+                        "settings.connector.cancel"
+                    } else {
+                        "dot.action_deny"
+                    };
+                    let answer = cx.update(|cx| text(cx, key));
+                    cx.simulate_prompt_answer(&answer);
+                    cx.run_until_parked();
+                    assert_eq!(rx.try_recv().unwrap()["ok"], false, "{case}");
+                } else {
+                    let denied = json!({"ok":false,"error":"denied"});
+                    assert_eq!(rx.try_recv().unwrap(), denied, "{case}");
+                }
+            }
         }
         finish(&mut main);
     }
