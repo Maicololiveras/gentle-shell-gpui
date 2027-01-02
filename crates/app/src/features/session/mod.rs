@@ -1453,10 +1453,16 @@ impl SessionView {
 
     /// The backend says it shows session `id`, kept in `file`, as its
     /// `get_state` answer does: for tests of what a window does meanwhile.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn shows_for_test(&mut self, id: &str, file: PathBuf) {
         self.identity.identified(id);
         self.session_file = Some(file);
+    }
+
+    /// Its agent runs in this machine's server as session `id`.
+    #[cfg(test)]
+    pub(crate) fn served_for_test(&mut self, id: &str) {
+        self.served = Some(id.into());
     }
 
     /// See the field: which conversation the tab shows, so the window can

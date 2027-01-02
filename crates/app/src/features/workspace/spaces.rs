@@ -43,7 +43,8 @@ impl Workspace {
     /// With neither, the Command center shows and no tab is opened, so no
     /// agent starts. With neither a saved workspace nor a folder none is
     /// created: the Command center asks for one once it is needed (a prompt
-    /// opens in the launch folder, which becomes the first workspace).
+    /// opens in the launch folder, which becomes the first workspace). Dot's
+    /// workspace never takes a prompt: the project shown last does.
     pub(super) fn show_launch(
         &mut self,
         folder: Option<PathBuf>,
@@ -54,6 +55,9 @@ impl Workspace {
         if folder.is_none() && prompt.is_none() {
             self.show_command_center(window, cx);
         }
+        let dot_shown = !self.spaces.is_empty() && self.project_space(self.current).is_none();
+        let folder = folder
+            .or_else(|| (dot_shown && prompt.is_some()).then(|| self.project_folder(self.root())));
         let target = match folder {
             Some(folder) => match self.spaces.iter().position(|s| s.root == folder) {
                 Some(index) => index,

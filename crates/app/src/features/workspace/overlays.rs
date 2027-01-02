@@ -83,7 +83,11 @@ impl Workspace {
             workspaces,
             recent: self.recent_folders_without_workspace(cx),
             root: self.root(),
-            create_in: self.project_folder(self.root()),
+            // Without asking the disk about a project's folder.
+            create_in: match self.project_space(self.current) {
+                Some(space) => space.root.clone(),
+                None => self.project_folder(self.root()),
+            },
             category,
             tab_layout: self.tab_layout,
             browser_card,
