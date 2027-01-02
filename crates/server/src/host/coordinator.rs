@@ -65,10 +65,18 @@ impl Server {
             let there = state.session(COORDINATOR)?;
             Some((there.ended.clone(), there.session_file.clone()))
         };
-        let there = ended(&mut self.state.lock().unwrap());
+        let mut state = self.state.lock().unwrap();
+        let there = ended(&mut state);
         if let Some((None, _)) = there {
+            // A close waiting to stop it is undone.
+            let found = state.session(COORDINATOR);
+            if found.is_some_and(|found| found.closed.take().is_some()) {
+                state.persist(&self.saved_path());
+                state.announce();
+            }
             return Ok(COORDINATOR.into());
         }
+        drop(state);
         std::fs::create_dir_all(self.paths.dir.join(COORDINATOR))
             .map_err(|error| error.to_string())?;
         let cwd = self.coordinator_folder()?;

@@ -462,7 +462,7 @@ impl SessionView {
 
     /// Whether the Command center shows in its window, and so what the session
     /// asks, its tasks and how it ended: no toast repeats it.
-    pub(super) fn told_by_command_center(&self, cx: &App) -> bool {
+    pub(crate) fn told_by_command_center(&self, cx: &App) -> bool {
         let window = self.window_handle.window_id();
         cx.try_global::<Showing>()
             .is_some_and(|showing| showing.0.contains(&window))

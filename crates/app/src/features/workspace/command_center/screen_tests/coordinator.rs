@@ -268,3 +268,49 @@ fn a_message_gentle_did_not_get_stays(cx: &mut TestAppContext) {
     home.comes_to_say("Gentle didn't get your message, which is still here. no Pi here");
     assert_eq!(home.message(), "are you there");
 }
+
+/// Leaving its place ends the spoken conversation, and the Command center,
+/// which doesn't show, silences no other session.
+#[gpui::test]
+fn its_place_hears_only_while_it_shows(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    let other = home.agents[0].clone();
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.activate(0, window, cx)
+    });
+    home.redraw();
+    home.click("coordinator-entry");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
+    it.title = "Gentle".into();
+    end.send(&relay::sessions(&[it])).unwrap();
+    let id = asked[0]["id"].as_str().unwrap();
+    end.send(&relay::opened(id, COORDINATOR)).unwrap();
+    home.asked_all(&end, "attach", 1);
+    let state = json!({"sessionId": "s9"});
+    end.send(&relay::snapshot(COORDINATOR, json!([]), state, Vec::new()))
+        .unwrap();
+    home.until("its conversation", |home| {
+        home.redraw();
+        home.cx.debug_bounds("coordinator-screen").is_some()
+    });
+    let muted = home
+        .cx
+        .update(|_, cx| other.read(cx).told_by_command_center(cx));
+    assert!(!muted);
+    let agent = home.workspace.read_with(&home.cx, |ws, cx| {
+        ws.pane_agent(ws.coordinator_pane(cx).unwrap(), cx).unwrap()
+    });
+    home.cx.update(|_, cx| {
+        agent.update(cx, |agent, cx| {
+            agent.offer_voice(true);
+            agent.toggle_talk(cx);
+        })
+    });
+    home.redraw();
+    assert!(agent.read_with(&home.cx, |agent, _| agent.talking()));
+    home.keys("cmd-shift-j");
+    home.redraw();
+    assert!(home.cx.debug_bounds("coordinator-screen").is_none());
+    assert!(!agent.read_with(&home.cx, |agent, _| agent.talking()));
+}

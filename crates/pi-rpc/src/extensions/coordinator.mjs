@@ -5,7 +5,7 @@
 // session this one opened, and when memory is short.
 // Written by the server at each start: changes made here are lost.
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const CALL = 'gentle-coordinator:call';
 const EVENT_COMMAND = 'gentle-coordinator:event';
@@ -97,11 +97,17 @@ export default function coordinator(pi) {
     asked = !asked && !aborted && tokens > Math.min(LONG, contextWindow / 2);
     if (asked) pi.sendMessage({ customType: PUT_AWAY, content: ASK, display: false }, { triggerTurn: true, deliverAs: 'followUp' });
   });
-  // Once its notes are written, the model reads from there on. The user still
-  // has the whole conversation.
-  pi.on('context', ({ messages }) => {
-    const from = messages.findLastIndex(({ customType }, at) => customType === PUT_AWAY
-      && messages.slice(at).some(({ role, toolName, isError }) => role === 'toolResult' && toolName === 'write' && !isError));
+  // Once its notes are written, as it was asked and not in a later turn, the
+  // model reads from there on. The user still has the whole conversation.
+  pi.on('context', ({ messages }, { cwd }) => {
+    const from = messages.findLastIndex(({ customType }, at) => {
+      if (customType !== PUT_AWAY) return false;
+      const next = messages.findIndex(({ role }, later) => later > at && role === 'user');
+      const turn = messages.slice(at, next < 0 ? undefined : next);
+      const writes = turn.filter(({ role }) => role === 'assistant').flatMap(({ content }) => content)
+        .filter((call) => call.type === 'toolCall' && call.name === 'write' && resolve(cwd, String(call.arguments?.path)) === join(cwd, NOTES));
+      return turn.some(({ role, toolCallId, isError }) => role === 'toolResult' && !isError && writes.some(({ id }) => id === toolCallId));
+    });
     return from > 0 ? { messages: messages.slice(from) } : undefined;
   });
 }

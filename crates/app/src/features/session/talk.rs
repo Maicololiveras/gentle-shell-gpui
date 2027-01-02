@@ -40,18 +40,18 @@ impl Drop for Speech {
 }
 
 impl SessionView {
-    pub(super) fn talking(&self) -> bool {
+    pub(crate) fn talking(&self) -> bool {
         self.talk.is_some()
     }
 
-    pub(super) fn toggle_talk(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_talk(&mut self, cx: &mut Context<Self>) {
         if !self.end_talk(cx) {
             self.listen(cx);
         }
     }
 
     /// End it, with what it was at; whether there was one.
-    pub(super) fn end_talk(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn end_talk(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(talk) = self.talk.take() else {
             return false;
         };

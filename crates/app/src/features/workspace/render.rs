@@ -413,8 +413,18 @@ impl Render for Workspace {
         if !center_shown && let Some((view, _)) = &self.command_center {
             view.update(cx, |view, cx| view.hidden(cx));
         }
+        // Out of its place, nothing said nearby is for the coordinator.
+        if (!self.coordinator_shown() || self.selected_machine.is_some())
+            && let Some(pane) = self.coordinator_pane(cx)
+            && let Some(agent) = self.pane_agent(pane, cx)
+            && agent.read(cx).talking()
+        {
+            cx.defer(move |cx| {
+                agent.update(cx, |agent, cx| agent.end_talk(cx));
+            });
+        }
         crate::features::session::command_center::command_center_shows(
-            at_home && self.overlay.is_none() && maximized.is_none(),
+            center_shown && self.overlay.is_none() && maximized.is_none(),
             window,
             cx,
         );

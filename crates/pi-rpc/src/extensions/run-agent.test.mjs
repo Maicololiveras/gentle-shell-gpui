@@ -1157,6 +1157,19 @@ test('without its notes written, the coordinator keeps its conversation', real, 
   assert.match(await talksLong(pi), /first word/);
 });
 
+test('another file written later is not its notes, so the coordinator keeps its conversation', real, async (t) => {
+  const pi = await coordinator(t, false);
+  assert.match(await talksLong(pi), /first word/);
+  assert.ok(asksIn(pi) > 0);
+  for (const path of ['summary.txt', 'notes.md']) {
+    pi.send({ type: 'prompt', message: `CALL write ${JSON.stringify({ path, content: 'x' })}`, streamingBehavior: 'followUp' });
+    await pi.settled();
+    pi.send({ type: 'prompt', message: `after ${path}`, streamingBehavior: 'followUp' });
+    await until(() => JSON.stringify(pi.talks.at(-1)).includes(`after ${path}`), 'the next turn');
+    assert.match(JSON.stringify(pi.talks.at(-1)), /first word/, path);
+  }
+});
+
 test('a short conversation of the coordinator stays', real, async (t) => {
   const pi = await coordinator(t, true);
   pi.send({ type: 'prompt', message: 'hello' });

@@ -489,6 +489,20 @@ fn the_phone_opens_it_with_a_button() {
 }
 
 #[test]
+fn opening_it_undoes_a_close_that_still_waits() {
+    let office = Office::new("coundo");
+    office.opens();
+    let close = relay::close_undoable(COORDINATOR, 3);
+    office.client.send(&close).unwrap();
+    assert_eq!(office.opens(), COORDINATOR);
+    std::thread::sleep(Duration::from_secs(5));
+    office.client.send(&json!({"type": "list"})).unwrap();
+    let list = next(&office.client, "sessions")["sessions"].clone();
+    let stays = |it: &Value| it["id"] == COORDINATOR && it["closed"] != true;
+    assert!(list.as_array().unwrap().iter().any(stays), "{list}");
+}
+
+#[test]
 fn it_sees_what_each_session_uses() {
     let office = Office::new("coresources");
     let session = office.hired();
