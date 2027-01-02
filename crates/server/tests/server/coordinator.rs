@@ -349,22 +349,32 @@ fn it_does_not_close_a_session_a_tab_holds_asleep() {
 
 /// As a client's: what controls an agent isn't a message.
 #[test]
-fn its_messages_are_no_requests_to_an_agent() {
-    let office = Office::new("codesk");
+fn its_messages_are_never_commands() {
+    let office = Office::new("cowords");
     let (session, _) = open_attached(&office.scratch, &office.client);
-    let message = r#"/gentle:desktop {"protocol":1,"requestId":"c","method":"cancel_job"}"#;
-    let to_it = json!({"session": session, "message": message});
-    let with_it = json!({"folder": office.project(), "message": message});
     let listed = listed_ids(&office.client);
-    for (tool, params) in [("message", to_it), ("open", with_it)] {
-        let why = office.call(tool, &params)["error"].clone();
-        assert_eq!(
-            why, "Desktop channel requests are sent as desktop messages",
-            "{tool}"
-        );
+    for message in [
+        r#"/gentle:desktop {"protocol":1,"requestId":"c","method":"cancel_job"}"#,
+        "/gentle-run-agents:stop a1",
+        "\u{feff} /gentle-ui:event {}",
+        "\n/clear",
+    ] {
+        let to_it = json!({"session": session, "message": message});
+        let with_it = json!({"folder": office.project(), "message": message});
+        for (tool, params) in [("message", to_it), ("open", with_it)] {
+            assert_eq!(
+                office.call(tool, &params)["error"],
+                "a message can't start with /: it would be a command",
+                "{tool} {message}"
+            );
+        }
     }
-    assert!(!office.file("project/lines").contains("cancel_job"));
     assert_eq!(listed_ids(&office.client), listed);
+    let words = json!({"session": session, "message": "see /tmp/a"});
+    office.call("message", &words);
+    office.has("project/lines", "see /tmp/a");
+    assert!(!office.file("project/lines").contains("/gentle"));
+    assert!(!office.file("project/lines").contains("/clear"));
 }
 
 #[test]
@@ -383,6 +393,10 @@ fn the_coordinator_keeps_its_folder_and_its_agent() {
             "{restart}"
         );
     }
+    let as_it_is = relay::restart(COORDINATOR, own.to_str().unwrap(), None, None);
+    office.client.send(&as_it_is).unwrap();
+    next(&office.client, "detached");
+    office.follow(COORDINATOR);
     assert_eq!(office.call("list", &json!({})), json!({"data": []}));
 }
 
@@ -390,9 +404,20 @@ fn the_coordinator_keeps_its_folder_and_its_agent() {
 fn one_that_stopped_by_itself_goes_on_in_its_conversation() {
     let office = Office::new("cocrash");
     office.does(COORDINATOR, "name");
+    let file = json!({"type": "save_file", "name": "a.txt", "data": "aGVsbG8="});
+    let send = relay::request(COORDINATOR, "f", file);
+    office.client.send(&send).unwrap();
+    let saved = next(&office.client, "response")["record"]["data"]["path"].clone();
     let crash = relay::request(COORDINATOR, "d", json!({"type": "crash"}));
     office.client.send(&crash).unwrap();
     next(&office.client, "detached");
+    // Its program is missing for a while.
+    let program = office.scratch.project().join("gentle-shell");
+    let away = office.scratch.project().join("away");
+    std::fs::rename(&program, &away).unwrap();
+    office.client.send(&relay::coordinator("c")).unwrap();
+    next(&office.client, "error");
+    std::fs::rename(&away, &program).unwrap();
     assert_eq!(office.opens(), COORDINATOR);
     office.follow(COORDINATOR);
     office.does(COORDINATOR, "name");
@@ -401,4 +426,5 @@ fn one_that_stopped_by_itself_goes_on_in_its_conversation() {
         args.lines().last().unwrap().contains("conversation.jsonl"),
         "{args}"
     );
+    assert!(Path::new(saved.as_str().unwrap()).exists(), "{saved}");
 }

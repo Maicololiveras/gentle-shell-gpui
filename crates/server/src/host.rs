@@ -5275,7 +5275,7 @@ impl Server {
             // It works without, as it always did.
             eprintln!("a session opens without run_agent: {error:#}");
         }
-        if agent.is_none() && cwd == self.paths.dir.join(wire::COORDINATOR) {
+        if agent.is_none() && self.coordinator_folder().is_ok_and(|own| cwd == own) {
             pi_rpc::extensions::give_coordinator(&mut spec, &self.paths.dir)
                 .map_err(|error| format!("could not write its tools: {error}"))?;
         }

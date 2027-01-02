@@ -21,22 +21,40 @@ pub(super) const ITS_CLIENT: u64 = 0;
 const NOT_ITS_OWN: &str =
     "you did not open that session: it is the user's. Only they answer, stop or close it";
 
+/// `message`, unless the agent would take it as a command: those do what its
+/// tools don't let it, as stopping the user's helpers.
+fn words(message: &str) -> Result<&str, String> {
+    let start = message.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if start.starts_with('/') {
+        return Err("a message can't start with /: it would be a command".into());
+    }
+    Ok(message)
+}
+
 impl Server {
     /// Start it unless it is there; its id.
     pub(super) fn open_coordinator(self: &Arc<Self>) -> Result<String, String> {
         static OPENING: Mutex<()> = Mutex::new(());
         let _opening = OPENING.lock().unwrap_or_else(|error| error.into_inner());
-        // One that stopped by itself goes on in its conversation.
-        let mut resume = None;
-        if let Some(there) = self.state.lock().unwrap().session(COORDINATOR) {
-            if there.ended.is_none() {
-                return Ok(COORDINATOR.into());
-            }
-            resume = there.session_file.clone();
+        let ended = |state: &mut State| {
+            let there = state.session(COORDINATOR)?;
+            Some((there.ended.clone(), there.session_file.clone()))
+        };
+        let there = ended(&mut self.state.lock().unwrap());
+        if let Some((None, _)) = there {
+            return Ok(COORDINATOR.into());
         }
-        self.unlist(COORDINATOR);
-        let cwd = self.paths.dir.join(COORDINATOR);
-        std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(self.paths.dir.join(COORDINATOR))
+            .map_err(|error| error.to_string())?;
+        let cwd = self.coordinator_folder()?;
+        // One that stopped by itself goes on in its conversation.
+        if let Some((_, file)) = there {
+            self.restart(COORDINATOR, &cwd.to_string_lossy(), None, file, None, None)?;
+            return match ended(&mut self.state.lock().unwrap()) {
+                Some((Some(why), _)) => Err(why),
+                _ => Ok(COORDINATOR.into()),
+            };
+        }
         self.start(Start {
             id: COORDINATOR.into(),
             title: "Gentle".into(),
@@ -44,13 +62,18 @@ impl Server {
             launch: None,
             agent: None,
             bot_id: None,
-            resume,
+            resume: None,
             restored: false,
             permissions: Permissions::default(),
             profile: None,
             interrupted: false,
         })?;
         Ok(COORDINATOR.into())
+    }
+
+    /// Its folder, as the folder of a session is written: links followed.
+    pub(super) fn coordinator_folder(&self) -> Result<PathBuf, String> {
+        folder(&self.paths.dir.join(COORDINATOR).to_string_lossy())
     }
 
     /// Answer `call`, the dialog `dialog` of session `id`, apart: it may wait
@@ -119,9 +142,9 @@ impl Server {
                 if session == COORDINATOR {
                     return Err("that is you".into());
                 }
-                let prompt = json!({"type": "prompt", "message": message,
+                let prompt = json!({"type": "prompt", "message": words(message)?,
                     "streamingBehavior": "followUp"});
-                self.write_for_it(session, wire::command(&prompt)?)
+                self.write_for_it(session, prompt)
                     .map(|()| json!({"session": session}))
             }
             "answer" => {
@@ -181,8 +204,7 @@ impl Server {
     }
 
     fn open_for_it(self: &Arc<Self>, folder: &str, message: &str) -> Result<Value, String> {
-        // As a client's: a message is never a request to the agent itself.
-        let prompt = wire::command(&json!({"type": "prompt", "message": message}))?;
+        let prompt = json!({"type": "prompt", "message": words(message)?});
         let session = self.open(folder, None, None, None)?;
         {
             let state = self.state.lock().unwrap();

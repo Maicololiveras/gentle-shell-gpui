@@ -2832,9 +2832,7 @@ pub fn ui_outcome_record(mut record: Value, tag: u64) -> Option<Value> {
     Some(record)
 }
 
-/// The `command` of a request as it is relayed, or why it isn't: an answer, and
-/// a Desktop channel request, have messages of their own.
-pub fn command(command: &Value) -> Result<Value, String> {
+fn command(command: &Value) -> Result<Value, String> {
     let Some(object) = command.as_object() else {
         return Err("a request needs a command object".into());
     };
