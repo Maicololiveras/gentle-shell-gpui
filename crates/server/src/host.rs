@@ -1994,7 +1994,9 @@ impl Server {
             );
         }
         for entry in saved {
-            let cwd = PathBuf::from(&entry.cwd);
+            // The coordinator's goes with the state folder, which may have moved.
+            let own = (entry.id == wire::COORDINATOR).then(|| self.coordinator_folder().ok());
+            let cwd = own.flatten().unwrap_or_else(|| PathBuf::from(&entry.cwd));
             // Ordinary sessions can start afresh. Bot sessions must resume
             // their own conversation.
             let resume = entry

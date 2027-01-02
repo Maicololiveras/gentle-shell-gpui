@@ -428,3 +428,31 @@ fn one_that_stopped_by_itself_goes_on_in_its_conversation() {
     );
     assert!(Path::new(saved.as_str().unwrap()).exists(), "{saved}");
 }
+
+#[cfg(unix)]
+#[test]
+fn it_keeps_its_tools_when_the_state_moves_behind_a_link() {
+    let office = Office::new("comove");
+    office.does(COORDINATOR, "name");
+    let Office {
+        scratch, client, ..
+    } = office;
+    stop_server(&scratch, client);
+    let (state, moved) = (
+        scratch.project().join("state"),
+        scratch.project().join("moved"),
+    );
+    std::fs::rename(&state, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &state).unwrap();
+    let client = scratch.client();
+    client.send(&relay::coordinator("c")).unwrap();
+    next(&client, "opened");
+    client.send(&relay::attach(COORDINATOR)).unwrap();
+    next(&client, "snapshot");
+    let args = std::fs::read_to_string(state.join("agents.args")).unwrap();
+    assert_eq!(args.lines().count(), 2, "{args}");
+    assert!(
+        args.lines().all(|line| line.contains("coordinator.mjs")),
+        "{args}"
+    );
+}
