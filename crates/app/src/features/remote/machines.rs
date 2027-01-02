@@ -3086,12 +3086,13 @@ pub fn start_coordinator(
     Ok(answered)
 }
 
-/// Whether this computer's server, in reach, can have a coordinator.
+/// Whether this computer's server can have a coordinator, as it last said: out
+/// of reach, what is written for it still is.
 pub fn has_coordinator(cx: &App) -> bool {
     cx.try_global::<Remote>().is_some_and(|remote| {
         let mut machines = remote.machines.list.iter();
         let here = machines.find(|m| m.saved.fingerprint == remote_machines::THIS_MACHINE);
-        here.is_some_and(|here| here.coordinator && here.state == State::Connected)
+        here.is_some_and(|here| here.coordinator)
     })
 }
 

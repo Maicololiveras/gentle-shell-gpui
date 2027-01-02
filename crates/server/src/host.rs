@@ -5497,6 +5497,11 @@ impl Server {
                 }
             }
             let session = state.session(id).ok_or(NO_SESSION)?;
+            // Its tools come with its folder, and only Gentle Shell takes them.
+            let moves = cwd != session.cwd || agent.or(ran.flatten()).is_some();
+            if id == wire::COORDINATOR && moves {
+                return Err(engines::COORDINATOR_STAYS.into());
+            }
             let (bot, resume) = if let Some(bot_id) = session.bot_id.clone() {
                 if launch.is_some() {
                     return Err("a bot session does not accept a launch override".into());

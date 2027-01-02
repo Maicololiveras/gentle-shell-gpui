@@ -30,6 +30,16 @@ fn needs(agent: Option<Agent>, answer: &Value) -> Option<(usize, (String, String
     })
 }
 
+/// [`needs`] of session `id`. The coordinator stays on Gentle Shell and needs
+/// none: what its agent says, that it keeps its model, is so.
+fn session_needs(
+    id: &str,
+    agent: Option<Agent>,
+    answer: &Value,
+) -> Option<(usize, (String, String))> {
+    needs(agent, answer).filter(|_| id != wire::COORDINATOR)
+}
+
 /// What Gentle Shell, and the translator after it, says of the model of a
 /// profile that it takes.
 const RUNS_ON: &str = "This session now runs on ";
@@ -242,7 +252,7 @@ impl Server {
         // A default for new sessions says nothing of this one without a model.
         let is_applied = said["ok"] == true && said["data"]["status"] == "applied";
         let is_own = is_applied && said["data"]["mode"] == "session";
-        if let Some((_, model)) = needs(session.agent, &said) {
+        if let Some((_, model)) = session_needs(id, session.agent, &said) {
             drop(state);
             self.go_on_with_model(id, model, order, None);
             state = self.state.lock().unwrap();
@@ -375,7 +385,7 @@ impl Forwarder {
             return record;
         };
         let last = self.wait_until_heard(&server, request);
-        let needs = needs(self.agent, &said);
+        let needs = session_needs(&self.session, self.agent, &said);
         let (Some((at, (provider, id))), Some((last, waits))) = (needs, last) else {
             return record;
         };

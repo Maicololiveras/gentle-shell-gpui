@@ -7,7 +7,7 @@ use std::cell::Cell;
 use gentle_core::command_center::SessionState;
 use gentle_core::remote_machines::THIS_MACHINE;
 use gentle_core::remote_tab_close::RemoteTabClose;
-use pi_rpc::remote::relay::UNDO_CLOSE_SECS;
+use pi_rpc::remote::relay::{COORDINATOR, UNDO_CLOSE_SECS};
 
 use super::all_sessions::{lists, machine_key, session_ref};
 use super::closed::{Closed, Slot};
@@ -197,7 +197,7 @@ impl Workspace {
         let back = listed.clone().filter(|_| undo).map(|at| {
             let (cwd, file) = self.listed_place(&at, cx);
             let space = self.workspace_holding(cwd.as_deref());
-            let slot = match at.machine == THIS_MACHINE {
+            let slot = match at.machine == THIS_MACHINE && at.session != COORDINATOR {
                 true => Slot::Closed(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: cwd.map_or_else(|| self.root(), PathBuf::from),

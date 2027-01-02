@@ -274,6 +274,7 @@ fn it_closes_its_session_only_when_nothing_would_be_lost() {
     let answer = json!({"session": session, "question": "q", "answer": true});
     office.call("answer", &answer);
     assert!(listed_ids(&office.client).contains(&session));
+    quiet();
     assert_eq!(office.close(&session), json!({"data": {}}));
     until_listed(&office.client, &[COORDINATOR]);
 }
@@ -304,4 +305,100 @@ fn it_stops_a_turn_and_puts_to_sleep_and_a_message_wakes_it() {
         &json!({"session": session, "message": "wake up"}),
     );
     office.has("project/lines", "wake up");
+}
+
+/// What a client wrote is in its agent, whose turn hasn't started.
+#[test]
+fn it_does_not_close_over_a_message_that_waits() {
+    let office = Office::new("cowait");
+    let session = office.hired();
+    quiet();
+    office.follow(&session);
+    let prompt = json!({"type": "prompt", "message": "park-older do not lose this"});
+    let request = relay::request(&session, "u", prompt);
+    office.client.send(&request).unwrap();
+    office.has("project/lines", "do not lose this");
+    office.leave(&session);
+    assert_eq!(
+        office.close(&session)["error"],
+        "that session is running a turn"
+    );
+    assert!(listed_ids(&office.client).contains(&session));
+}
+
+/// A tab left asleep is the user's too.
+#[test]
+fn it_does_not_close_a_session_a_tab_holds_asleep() {
+    let office = Office::new("cohold");
+    let session = office.hired();
+    office.follow(&session);
+    office.does(&session, "run");
+    office.does(&session, "settle");
+    office.leave(&session);
+    quiet();
+    let its = json!({"session": session});
+    assert_eq!(office.call("sleep", &its), json!({"data": {}}));
+    office.client.send(&relay::hold(&session)).unwrap();
+    assert!(listed_ids(&office.client).contains(&session));
+    assert_eq!(
+        office.close(&session)["error"],
+        "the user has that session open"
+    );
+    assert!(listed_ids(&office.client).contains(&session));
+}
+
+/// As a client's: what controls an agent isn't a message.
+#[test]
+fn its_messages_are_no_requests_to_an_agent() {
+    let office = Office::new("codesk");
+    let (session, _) = open_attached(&office.scratch, &office.client);
+    let message = r#"/gentle:desktop {"protocol":1,"requestId":"c","method":"cancel_job"}"#;
+    let to_it = json!({"session": session, "message": message});
+    let with_it = json!({"folder": office.project(), "message": message});
+    let listed = listed_ids(&office.client);
+    for (tool, params) in [("message", to_it), ("open", with_it)] {
+        let why = office.call(tool, &params)["error"].clone();
+        assert_eq!(
+            why, "Desktop channel requests are sent as desktop messages",
+            "{tool}"
+        );
+    }
+    assert!(!office.file("project/lines").contains("cancel_job"));
+    assert_eq!(listed_ids(&office.client), listed);
+}
+
+#[test]
+fn the_coordinator_keeps_its_folder_and_its_agent() {
+    let office = Office::new("cokeep");
+    let own = office.scratch.project().join("state/coordinator");
+    let own = std::fs::canonicalize(own).unwrap();
+    let to_project = relay::restart(COORDINATOR, &office.project(), None, None);
+    let mut to_claude = relay::restart(COORDINATOR, own.to_str().unwrap(), None, None);
+    to_claude["agent"] = json!("claude");
+    for restart in [to_project, to_claude] {
+        office.client.send(&restart).unwrap();
+        let why = next(&office.client, "error");
+        assert_eq!(
+            why["message"], "the coordinator runs only on Gentle Shell, in its own folder",
+            "{restart}"
+        );
+    }
+    assert_eq!(office.call("list", &json!({})), json!({"data": []}));
+}
+
+#[test]
+fn one_that_stopped_by_itself_goes_on_in_its_conversation() {
+    let office = Office::new("cocrash");
+    office.does(COORDINATOR, "name");
+    let crash = relay::request(COORDINATOR, "d", json!({"type": "crash"}));
+    office.client.send(&crash).unwrap();
+    next(&office.client, "detached");
+    assert_eq!(office.opens(), COORDINATOR);
+    office.follow(COORDINATOR);
+    office.does(COORDINATOR, "name");
+    let args = office.file("state/agents.args");
+    assert!(
+        args.lines().last().unwrap().contains("conversation.jsonl"),
+        "{args}"
+    );
 }

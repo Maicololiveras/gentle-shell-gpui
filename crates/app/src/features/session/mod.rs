@@ -948,6 +948,8 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(cwd, None, window, cx, false);
+        // The coordinator isn't of the tab that shows it.
+        this.keep_running = at.session == pi_rpc::remote::relay::COORDINATOR;
         this.remote = Some(at);
         this.sync_agent(cx);
         this

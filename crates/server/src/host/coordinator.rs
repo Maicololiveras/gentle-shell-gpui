@@ -26,10 +26,13 @@ impl Server {
     pub(super) fn open_coordinator(self: &Arc<Self>) -> Result<String, String> {
         static OPENING: Mutex<()> = Mutex::new(());
         let _opening = OPENING.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(there) = self.state.lock().unwrap().session(COORDINATOR)
-            && there.ended.is_none()
-        {
-            return Ok(COORDINATOR.into());
+        // One that stopped by itself goes on in its conversation.
+        let mut resume = None;
+        if let Some(there) = self.state.lock().unwrap().session(COORDINATOR) {
+            if there.ended.is_none() {
+                return Ok(COORDINATOR.into());
+            }
+            resume = there.session_file.clone();
         }
         self.unlist(COORDINATOR);
         let cwd = self.paths.dir.join(COORDINATOR);
@@ -41,7 +44,7 @@ impl Server {
             launch: None,
             agent: None,
             bot_id: None,
-            resume: None,
+            resume,
             restored: false,
             permissions: Permissions::default(),
             profile: None,
@@ -118,7 +121,7 @@ impl Server {
                 }
                 let prompt = json!({"type": "prompt", "message": message,
                     "streamingBehavior": "followUp"});
-                self.write_for_it(session, prompt)
+                self.write_for_it(session, wire::command(&prompt)?)
                     .map(|()| json!({"session": session}))
             }
             "answer" => {
@@ -178,6 +181,8 @@ impl Server {
     }
 
     fn open_for_it(self: &Arc<Self>, folder: &str, message: &str) -> Result<Value, String> {
+        // As a client's: a message is never a request to the agent itself.
+        let prompt = wire::command(&json!({"type": "prompt", "message": message}))?;
         let session = self.open(folder, None, None, None)?;
         {
             let state = self.state.lock().unwrap();
@@ -188,29 +193,25 @@ impl Server {
             saved::write_private(&self.paths.coordinator(), &text)
                 .map_err(|error| format!("{session} opened, but as the user's: {error:#}"))?;
         }
-        self.write_for_it(&session, json!({"type": "prompt", "message": message}))
+        self.write_for_it(&session, prompt)
             .map_err(|why| format!("{session} opened, but it did not get the message: {why}"))?;
         Ok(json!({"session": session}))
     }
 
-    /// Closes session `id` only when the app would close it without asking, and
-    /// nobody has it open: what they wrote and didn't send is theirs.
+    /// Closes session `id` only when it could be put to sleep, so nothing is
+    /// lost, and nobody has it open: what they wrote and didn't send is theirs.
     fn close_for_it(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let gate = self.wake_gate(id)?;
         let _closing = gate.lock().unwrap();
+        let launching = self.assignment_writes.lock().unwrap();
         let mut state = self.state.lock().unwrap();
-        let followed =
-            (state.clients.iter()).any(|client| client.attached.iter().any(|a| a.session == id));
-        if followed {
+        if state.followed(id) {
             return Err("the user has that session open".into());
         }
-        let session = state.session(id).ok_or(NO_SESSION)?;
-        session.sync_work();
-        if session.ended.is_none()
-            && let Some(why) = session.hibernate_refusal()
-        {
-            return Err(why);
+        if state.session(id).ok_or(NO_SESSION)?.ended.is_none() {
+            state.may_hibernate(&launching, id, false)?;
         }
+        drop(launching);
         self.close(state, ITS_CLIENT, id, None)
             .map(drop)
             .map_err(|refusal| refusal.reason)

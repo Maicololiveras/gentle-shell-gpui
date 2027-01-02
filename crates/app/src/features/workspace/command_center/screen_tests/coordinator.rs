@@ -6,6 +6,7 @@ use pi_rpc::remote::relay::{self, Activity, COORDINATOR};
 use pi_rpc::remote::{Connection, plain};
 
 use super::super::super::all_sessions::tests::{Served, listed, serve};
+use super::super::super::all_sessions::{SessionKey, session_ref};
 use super::*;
 
 impl Home {
@@ -85,8 +86,70 @@ fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
         assert_eq!(ws.spaces.len(), spaces);
         let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
         ws.close_pane(pane.unwrap(), window, cx);
+        // Back, and closed again, it is still only followed.
+        ws.reopen_closed(window, cx);
+        let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
+        ws.close_pane(pane.unwrap(), window, cx);
     });
     assert!(home.asked_all(&end, "close", 0).is_empty(), "it goes on");
+}
+
+/// Closed from its card with no tab, it comes back followed: never as a
+/// session of a folder, which would start another one in its place.
+#[gpui::test]
+fn closed_from_its_card_it_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
+    it.title = "Gentle".into();
+    end.send(&relay::sessions(&[it])).unwrap();
+    home.until("listed", |home| {
+        home.cx
+            .update(|_, cx| session_ref(THIS_MACHINE, COORDINATOR, cx).is_some())
+    });
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        let key = SessionKey::Detached {
+            machine: THIS_MACHINE.into(),
+            session: COORDINATOR.into(),
+        };
+        ws.close_session(&key, window, cx);
+    });
+    assert_eq!(home.asked_all(&end, "close", 1)[0]["session"], COORDINATOR);
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.reopen_closed(window, cx);
+        assert!(
+            ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx)
+                .is_some()
+        );
+        let mut panes = ws.panes.values().filter_map(|pane| pane.session.as_ref());
+        assert!(panes.all(|agent| agent.read(cx).served() != Some(COORDINATOR)));
+    });
+}
+
+/// One for a new session that comes back is still for a new session there.
+#[gpui::test]
+fn what_comes_back_is_not_for_gentle(cx: &mut TestAppContext) {
+    let (mut home, _served, _end) = Home::with_coordinator(cx);
+    home.target("command-center-target-new");
+    home.redraw();
+    let to = home.talks_to();
+    home.types("keep me");
+    home.keys("enter");
+    home.redraw();
+    let tab = home.workspace.read_with(&home.cx, |ws, _| {
+        let tabs = ws.spaces.iter().flat_map(|space| &space.tabs);
+        tabs.map(|tab| tab.id).max().unwrap()
+    });
+    home.target("command-center-target-coordinator");
+    home.redraw();
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.close_tab_by_id(tab, window, cx)
+    });
+    home.redraw();
+    if home.message().is_empty() {
+        home.click("command-center-put-back");
+        home.redraw();
+    }
+    assert_eq!((home.message(), home.talks_to()), ("keep me".into(), to));
 }
 
 /// A new session and an open one are still chosen, and Gentle gets nothing.

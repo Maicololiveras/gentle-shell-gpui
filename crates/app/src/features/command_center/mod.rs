@@ -2464,7 +2464,9 @@ impl CommandCenter {
         let in_field = on.is_none() || self.start_ended(message, cx);
         self.follow_message(None, key.clone(), agent, message, cx);
         if let Some(way) = self.on_the_way.last_mut() {
-            way.new_in = on.map(str::to_string);
+            // With a coordinator, no place is the coordinator's.
+            let place = on.or(self.coordinator.is_some().then_some(space));
+            way.new_in = place.map(str::to_string);
         }
         match in_field {
             true => self.clear(message, window, cx),

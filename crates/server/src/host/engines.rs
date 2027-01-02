@@ -35,6 +35,9 @@ const REPLACED: &str = "Another model was chosen instead";
 /// The permission mode that asks.
 const ASKS: &str = "normal";
 pub(super) const AGAIN: &str = "the session was started again";
+/// Why the coordinator keeps its folder and its agent.
+pub(super) const COORDINATOR_STAYS: &str =
+    "the coordinator runs only on Gentle Shell, in its own folder";
 const NO_MODEL: &str = "set_model needs a provider and a modelId";
 
 /// A session's change of what runs it, while a thread does it.
@@ -421,7 +424,7 @@ impl Server {
             return Err(BOT_AGENT.into());
         }
         if !same && session == wire::COORDINATOR {
-            return Err("the coordinator runs only on Gentle Shell".into());
+            return Err(COORDINATOR_STAYS.into());
         }
         if !same && found.closing {
             return Err("that session is closing".into());

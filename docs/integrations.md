@@ -291,7 +291,7 @@ The Agents panel's Stop button uses `cancel_subagent` when the peer offers it; a
 
 ### The coordinator (`host/coordinator.rs`, `coordinator.mjs`)
 
-One Gentle Shell session of the server, with the fixed id `coordinator` and its folder in the server's state, manages the others. The machine's owner starts it with the relay message `coordinator`; it survives a restart as any session.
+One Gentle Shell session of the server, with the fixed id `coordinator` and its folder in the server's state, manages the others. The machine's owner starts it with the relay message `coordinator`; it survives a restart as any session. It stays in that folder and on Gentle Shell, whatever a restart or its profile asks for, since its tools come with them.
 
 - **Its tools** (`session_list`, `_read`, `_open`, `_message`, `_answer`, `_stop`, `_sleep`, `_close`) come from an extension that only that session gets. Each call is an `input` dialog with the title `gentle-coordinator:call` and the call as its placeholder; the server answers it and no client sees it. Who calls is the process that wrote the dialog, never what it says: from any other session it is cancelled.
 - **What it may do:** it reads and writes to any session, but answers, stops, puts to sleep and closes only those it opened (`coordinator.json`). It doesn't close one a client has open, nor one the server wouldn't put to sleep.

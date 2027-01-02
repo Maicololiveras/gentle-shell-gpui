@@ -159,8 +159,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> PaneId {
         let cwd = cwd.map_or_else(|| self.root(), PathBuf::from);
-        let coordinator = at.session == COORDINATOR;
-        let session = if served && !coordinator {
+        let session = if served && at.session != COORDINATOR {
             let file = file.map(PathBuf::from);
             cx.new(|cx| SessionView::new_served(cwd.clone(), at.session, file, window, cx))
         } else {
@@ -169,9 +168,6 @@ impl Workspace {
             // launch tab can start a different agent if its listing is stale.
             cx.new(|cx| SessionView::new_remote(cwd.clone(), at, window, cx))
         };
-        if coordinator {
-            session.update(cx, |session, _| session.leave_running());
-        }
         self.agent_pane(session, cwd, None, window, cx)
     }
 

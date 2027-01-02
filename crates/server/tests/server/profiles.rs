@@ -288,6 +288,29 @@ fn use_in_this_session_changes_what_runs_it() {
     assert_eq!(engines.read("overlaps"), "");
 }
 
+/// Its tools are only for Gentle Shell.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs the test translator")]
+fn the_coordinator_stays_whatever_its_profile_needs() {
+    let engines = Engines::opened("prof-coord", &[], &[], |scratch, client| {
+        let folder = scratch.project().join("state/coordinator");
+        std::fs::create_dir_all(&folder).unwrap();
+        client.send(&relay::coordinator("c")).unwrap();
+        next(client, "opened");
+        client.send(&relay::attach(relay::COORDINATOR)).unwrap();
+        let folder = std::fs::canonicalize(folder).unwrap();
+        (relay::COORDINATOR.into(), folder)
+    });
+    next(&engines.client, "snapshot");
+    let note = format!("\nclaude-code/opus {NOT_THERE}");
+    engines.file("applies", &applied("claude", &note));
+    assert_eq!(engines.use_profile("claude"), format!("bound.{note}"));
+    engines.send("p", json!({"type": "prompt", "message": "after"}));
+    engines.answer("p");
+    engines.runs_on(Value::Null);
+    assert_eq!(engines.started().len(), 1);
+}
+
 /// It says why, and the session goes on as it was.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "needs the test translator")]
