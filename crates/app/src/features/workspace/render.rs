@@ -385,8 +385,7 @@ impl Render for Workspace {
         // Native web views hide under a screen or a dialog opened over them,
         // and would swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
-        let center_shown = at_home && !self.coordinator_shown();
-        if !center_shown || self.selected_machine.is_some() {
+        if !at_home || self.selected_machine.is_some() {
             // Left open, it went with the Command center.
             for menu in [TARGET_MENU, NEW_MENU, PROFILE_MENU] {
                 popover_open(menu, false, window, cx);
@@ -401,30 +400,17 @@ impl Render for Workspace {
         // The agent on screen needs no bell: what it reported, you see (not
         // under a card that fills the window). Read before the bell draws,
         // so its count is already right this frame.
-        if !away
-            && maximized.is_none()
-            && let Some(id) = match self.coordinator_shown() {
-                true => self.coordinator_pane(cx),
-                false => self.focused_pane(),
+        if !away && maximized.is_none() {
+            let chat = self.coordinator_pane(cx).filter(|_| self.coordinator.open);
+            for id in self.focused_pane().into_iter().chain(chat) {
+                self.read_notices_of(id, cx);
             }
-        {
-            self.read_notices_of(id, cx);
         }
-        if !center_shown && let Some((view, _)) = &self.command_center {
+        if !at_home && let Some((view, _)) = &self.command_center {
             view.update(cx, |view, cx| view.hidden(cx));
         }
-        // Out of its place, nothing said nearby is for the coordinator.
-        if (!self.coordinator_shown() || self.selected_machine.is_some())
-            && let Some(pane) = self.coordinator_pane(cx)
-            && let Some(agent) = self.pane_agent(pane, cx)
-            && agent.read(cx).talking()
-        {
-            cx.defer(move |cx| {
-                agent.update(cx, |agent, cx| agent.end_talk(cx));
-            });
-        }
         crate::features::session::command_center::command_center_shows(
-            center_shown && self.overlay.is_none() && maximized.is_none(),
+            at_home && self.overlay.is_none() && maximized.is_none(),
             window,
             cx,
         );
@@ -744,8 +730,7 @@ impl Render for Workspace {
                                             named: window_px_at_100
                                                 >= command_center::TITLE_NAME_MIN_WIDTH,
                                         };
-                                        row.children(self.coordinator_entry(entry, cx))
-                                            .child(self.command_center_entry(entry, cx))
+                                        row.child(self.command_center_entry(entry, cx))
                                     })
                                     .when(vertical_tabs, |row| {
                                         row.child(self.tabs_sidebar_button(cx))
@@ -860,6 +845,7 @@ impl Render for Workspace {
                                     .when(title_utilities && original_controls, |d| {
                                         d.children(self.render_devices_button(cx))
                                     })
+                                    .children(self.coordinator_button(cx))
                                     .children(self.render_tray(cx))
                                     .when(title_utilities, |d| {
                                         d.child({
@@ -1026,6 +1012,10 @@ impl Render for Workspace {
                             .debug_selector(|| "sidebar-adjacent-body".into())
                             .child(self.render_body(window, cx))
                             .child(self.measure_conversation()),
+                    )
+                    .children(
+                        self.chat_width(window_px_at_100)
+                            .map(|width| self.render_coordinator(width, window_px_at_100, cx)),
                     )
                     .children(browser_dock)
                     .when(devices_docked, |row| row.child(self.devices.clone()))

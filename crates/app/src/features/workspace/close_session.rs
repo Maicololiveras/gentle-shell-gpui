@@ -253,6 +253,7 @@ impl Workspace {
             _ => None,
         };
         if let Some(pane) = own {
+            self.hide_coordinator(window, cx);
             if let Some(agent) = self.pane_agent(pane, cx) {
                 agent.update(cx, |agent, _| agent.leave_running());
             }

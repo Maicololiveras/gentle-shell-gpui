@@ -1056,7 +1056,15 @@ impl SessionView {
             .collect::<Vec<_>>()
             .join("\n\n");
         let end = text.len();
+        // Placing the cursor takes the keyboard, which may be elsewhere: in the
+        // Command center's message, beside the coordinator's chat.
+        let elsewhere = window
+            .focused(cx)
+            .filter(|_| !self.focus_handle.contains_focused(window, cx));
         self.set_composer_text(text, end, window, cx);
+        if let Some(elsewhere) = elsewhere {
+            elsewhere.focus(window, cx);
+        }
         cx.notify();
     }
 

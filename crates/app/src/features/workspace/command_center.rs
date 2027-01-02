@@ -57,7 +57,6 @@ impl Workspace {
         self.pane_mode = false;
         self.take_pane_mode_card(cx);
         self.home = Some(Instant::now());
-        self.leave_coordinator();
         self.make_command_center(window, cx);
         self.sync_command_center(cx);
         if let Some((view, _)) = &self.command_center {
@@ -265,15 +264,10 @@ impl Workspace {
     /// Show the Command center, or go back from it to the tab the user came
     /// from, with the keyboard where it was. With that one closed, it stays.
     pub(super) fn toggle_command_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.home.is_none() || self.selected_machine.is_some() || self.coordinator_shown() {
+        if self.home.is_none() || self.selected_machine.is_some() {
             self.show_command_center(window, cx);
             return;
         }
-        self.leave_home(window, cx);
-    }
-
-    /// Go back to the tab the user came from, if it is still open.
-    pub(super) fn leave_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.command_center.as_ref().map(|(view, _)| view);
         let Some((tab, keyboard)) = view.and_then(|view| view.read(cx).came_from.clone()) else {
             return;
@@ -844,6 +838,8 @@ impl Workspace {
                     machine => machine,
                 };
                 let given = this.give_to_new(at, &session, &message, window, cx);
+                // What it does with it is read in its chat.
+                this.coordinator.open |= machine == COORDINATOR && given.is_ok();
                 view.update(cx, |view, cx| match given {
                     Ok((pane, agent)) => {
                         let key = SessionKey::Pane(pane);
@@ -1045,8 +1041,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // One selection: a machine chosen while it shows is it.
-        let shown =
-            self.home.is_some() && self.selected_machine.is_none() && !self.coordinator_shown();
+        let shown = self.home.is_some() && self.selected_machine.is_none();
         let needs_you = self.sessions_needing_you(cx);
         let name = language::text(cx, "command_center.name");
         let label = if needs_you > 0 {
@@ -1055,67 +1050,14 @@ impl Workspace {
             name.clone()
         };
         let tip = ui::with_action_keys(&label, &ShowCommandCenter, None, cx);
-        self.home_entry(
-            "command-center-entry",
-            IconName::Radar,
-            [name, label, tip.to_string()],
-            shown,
-            entry,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.show_command_center(window, cx)))
-        .when(needs_you > 0, |d| {
-            d.child(
-                div()
-                    .debug_selector(|| "command-center-count".into())
-                    .flex_none()
-                    .text_xs()
-                    .font_family(ui::mono())
-                    .text_color(ui::warning())
-                    .child(needs_you.to_string()),
-            )
-        })
-        .test_support()
-    }
-
-    /// The way to the coordinator, above the Command center's; none where
-    /// there can't be one.
-    pub(super) fn coordinator_entry(
-        &self,
-        entry: Entry,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if !remote::has_coordinator(cx) {
-            return None;
-        }
-        let shown = self.coordinator_shown() && self.selected_machine.is_none();
-        let name = language::text(cx, "command_center.coordinator");
-        let tip = ui::with_action_keys(&name, &ShowCoordinator, None, cx);
-        let says = [name.clone(), name, tip.to_string()];
-        Some(
-            self.home_entry("coordinator-entry", IconName::Sparkles, says, shown, entry)
-                .on_click(cx.listener(|this, _, window, cx| this.show_coordinator(window, cx)))
-                .test_support(),
-        )
-    }
-
-    /// An entry of what shows in the place of the tabs, which `says` its
-    /// name, its label and its tip.
-    fn home_entry(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        [name, label, tip]: [String; 3],
-        shown: bool,
-        entry: Entry,
-    ) -> Stateful<Div> {
         let named = match entry {
             Entry::Row => true,
             Entry::Tile { .. } => false,
             Entry::Title { named } => named,
         };
         h_flex()
-            .id(id)
-            .debug_selector(move || id.into())
+            .id("command-center-entry")
+            .debug_selector(|| "command-center-entry".into())
             .role(Role::Button)
             .aria_label(label)
             .aria_toggled(shown.into())
@@ -1159,7 +1101,8 @@ impl Workspace {
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .child(Icon::new(icon).xsmall().text_color(if shown {
+            .on_click(cx.listener(|this, _, window, cx| this.show_command_center(window, cx)))
+            .child(Icon::new(IconName::Radar).xsmall().text_color(if shown {
                 ui::petal()
             } else {
                 ui::muted()
@@ -1174,6 +1117,18 @@ impl Workspace {
                         .child(name),
                 )
             })
+            .when(needs_you > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "command-center-count".into())
+                        .flex_none()
+                        .text_xs()
+                        .font_family(ui::mono())
+                        .text_color(ui::warning())
+                        .child(needs_you.to_string()),
+                )
+            })
+            .test_support()
     }
 }
 

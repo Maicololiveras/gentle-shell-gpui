@@ -327,7 +327,6 @@ impl Workspace {
     ) {
         if self.home.is_some()
             && self.selected_machine.is_none()
-            && !self.coordinator_shown()
             && let Some((view, _)) = &self.command_center
         {
             view.update(cx, |view, cx| view.focus_message(window, cx));
@@ -337,11 +336,7 @@ impl Workspace {
         self.focus_active(window, cx);
         // An agent hands the keyboard to a waiting question; this asks for
         // its composer, the pane's own handle.
-        let shown = match self.coordinator_shown() {
-            true => self.coordinator_pane(cx),
-            false => self.focused_pane(),
-        };
-        if let Some(pane) = shown.and_then(|id| self.panes.get(&id))
+        if let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id))
             && let Some(session) = &pane.session
             && session.read(cx).keyboard_target(cx).is_focused(window)
         {

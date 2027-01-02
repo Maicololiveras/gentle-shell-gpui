@@ -1,5 +1,5 @@
-//! The coordinator's own place in the window: no tab of a workspace, it shows
-//! in the place of the tabs, as the Command center does.
+//! The coordinator's chat: no tab of a workspace, one panel at the right of
+//! whatever shows, the Command center included.
 
 use gentle_core::remote_machines::THIS_MACHINE;
 use pi_rpc::remote::relay::COORDINATOR;
@@ -9,24 +9,31 @@ use super::*;
 use crate::features::remote;
 use crate::shared::button::ActionButton;
 
-/// What its place shows.
+/// Widths at 100% interface scale; the widest is a part of the window's.
+const WIDTH: f32 = 400.;
+const MIN_WIDTH: f32 = 320.;
+const WIDEST: f32 = 0.6;
+
 #[derive(Default)]
-pub(super) struct Screen {
-    /// Whether it is what shows while the window is off its tabs, not the
-    /// Command center.
-    shown: bool,
+pub(super) struct Chat {
+    pub(super) open: bool,
+    /// The one the user chose.
+    width: Option<f32>,
     /// Why it isn't there, as its server said.
     refused: Option<String>,
 }
 
-impl Workspace {
-    pub(super) fn coordinator_shown(&self) -> bool {
-        self.home.is_some() && self.coordinator.shown
-    }
+/// Its edge, dragged.
+struct ChatDrag;
 
-    /// The Command center is what shows, and no longer the coordinator.
-    pub(super) fn leave_coordinator(&mut self) {
-        self.coordinator.shown = false;
+impl Workspace {
+    /// How wide it shows in a `window` this wide; none when closed.
+    pub(super) fn chat_width(&self, window: f32) -> Option<f32> {
+        let widest = (window * WIDEST).max(MIN_WIDTH);
+        let width = self.coordinator.width.unwrap_or(WIDTH);
+        self.coordinator
+            .open
+            .then_some(width.clamp(MIN_WIDTH, widest))
     }
 
     /// The pane that follows it, which no tab has.
@@ -37,23 +44,32 @@ impl Workspace {
         })
     }
 
-    /// Show it, or go back from it to the tab the user came from.
     pub(super) fn toggle_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.coordinator_shown() && self.selected_machine.is_none() {
-            self.leave_home(window, cx);
+        if self.coordinator.open {
+            self.hide_coordinator(window, cx);
         } else {
             self.show_coordinator(window, cx);
         }
     }
 
-    /// Show it in the place of the shown tab, which stays as it is behind it,
-    /// and have its server start it when it isn't there.
+    /// Closed, it hears nothing more.
+    pub(super) fn hide_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.coordinator.open = false;
+        let pane = self.coordinator_pane(cx);
+        if let Some(agent) = pane.and_then(|pane| self.pane_agent(pane, cx)) {
+            agent.update(cx, |agent, cx| agent.end_talk(cx));
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Open it with the keyboard in it, and have its server start it when it
+    /// isn't there.
     pub(super) fn show_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !remote::has_coordinator(cx) {
             return;
         }
-        self.show_command_center(window, cx);
-        self.coordinator.shown = true;
+        self.coordinator.open = true;
         self.coordinator.refused = None;
         let stopped = self
             .coordinator_pane(cx)
@@ -67,8 +83,15 @@ impl Workspace {
             }
             _ => self.start_coordinator(window, cx),
         }
-        self.focus_active(window, cx);
+        self.focus_coordinator(window, cx);
         cx.notify();
+    }
+
+    fn focus_coordinator(&self, window: &mut Window, cx: &mut App) {
+        let pane = self.coordinator_pane(cx);
+        if let Some(agent) = pane.and_then(|pane| self.pane_agent(pane, cx)) {
+            agent.read(cx).keyboard_target(cx).focus(window, cx);
+        }
     }
 
     /// Follow it, in no tab.
@@ -103,8 +126,8 @@ impl Workspace {
                         this.coordinator.refused = Some(why);
                     }
                 }
-                if this.coordinator_shown() {
-                    this.focus_active(window, cx);
+                if this.coordinator.open {
+                    this.focus_coordinator(window, cx);
                 }
                 cx.notify();
             });
@@ -129,51 +152,157 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_coordinator(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pane = self.coordinator_pane(cx);
-        let Some(pane) = pane.and_then(|pane| self.panes.get(&pane)) else {
-            let says = match &self.coordinator.refused {
-                None => language::text(cx, "workspace.coordinator.starting"),
-                Some(why) => {
-                    let says = language::text(cx, "workspace.coordinator.not_there");
-                    says.replace("{}", why).trim_end().to_owned()
-                }
-            };
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(ui::muted())
-                .child(says)
-                .when(self.coordinator.refused.is_some(), |screen| {
-                    screen.child(
-                        ActionButton::new("coordinator-again")
-                            .debug_selector(|| "coordinator-again".into())
-                            .primary()
-                            .small()
-                            .label(language::text(cx, "workspace.coordinator.again"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.show_coordinator(window, cx)
-                                }),
-                            ),
-                    )
-                })
-                .into_any_element();
+    /// The button that opens and closes it from anywhere; none where there
+    /// can't be one.
+    pub(super) fn coordinator_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !remote::has_coordinator(cx) {
+            return None;
+        }
+        let name = language::text(cx, "command_center.coordinator");
+        let tip = ui::with_action_keys(&name, &ShowCoordinator, None, cx);
+        Some(
+            div()
+                // Clicks here are not title-bar drags.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    ActionButton::new("coordinator-button")
+                        .debug_selector(|| "coordinator-button".into())
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Sparkles))
+                        .when(self.coordinator.open, |b| b.text_color(ui::accent_icon()))
+                        .tooltip(tip)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_coordinator(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The chat, `width` wide in a `window` that wide.
+    pub(super) fn render_coordinator(
+        &self,
+        width: f32,
+        window: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let widest = self.coordinator.width.is_some_and(|w| w >= window * WIDEST);
+        let (icon, size) = match widest {
+            true => (IconName::Minimize2, "workspace.coordinator.smaller"),
+            false => (IconName::Maximize2, "workspace.coordinator.larger"),
         };
-        div()
-            .debug_selector(|| "coordinator-screen".into())
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .rounded_xl()
-            .bg(ui::panel())
-            .border_1()
+        let header = h_flex()
+            .flex_none()
+            .h(rems(36. / 16.))
+            .px_3()
+            .gap_2()
+            .border_b_1()
             .border_color(crate::shared::panel_borders::edge(cx))
-            .overflow_hidden()
-            .child(pane.item.view.clone())
+            .child(
+                Icon::new(IconName::Sparkles)
+                    .xsmall()
+                    .text_color(ui::accent_icon()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .child(language::text(cx, "command_center.coordinator")),
+            )
+            .child(
+                ActionButton::new("coordinator-size")
+                    .debug_selector(|| "coordinator-size".into())
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .tooltip(language::text(cx, size))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.coordinator.width = (!widest).then_some(f32::MAX);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                ActionButton::new("coordinator-close")
+                    .debug_selector(|| "coordinator-close".into())
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip(language::text(cx, "workspace.coordinator.close"))
+                    .on_click(cx.listener(|this, _, window, cx| this.hide_coordinator(window, cx))),
+            );
+        div()
+            .id("coordinator-chat")
+            .debug_selector(|| "coordinator-chat".into())
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(rems(width / 16.))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ChatDrag>, window, cx| {
+                    let scale = f32::from(window.rem_size()) / 16.;
+                    let width = event.bounds.right() - event.event.position.x;
+                    this.coordinator.width = Some(f32::from(width) / scale);
+                    cx.notify();
+                }),
+            )
+            .child(
+                v_flex()
+                    .size_full()
+                    .rounded_xl()
+                    .bg(ui::panel())
+                    .border_1()
+                    .border_color(crate::shared::panel_borders::edge(cx))
+                    .overflow_hidden()
+                    .child(header)
+                    .child(div().flex_1().min_h_0().child(self.render_conversation(cx))),
+            )
+            .child(
+                ui::resize_handle("coordinator-resize", false, true)
+                    .debug_selector(|| "coordinator-resize".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(rems(-6. / 16.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(ChatDrag, |_, _, _, cx| cx.new(|_| Invisible)),
+            )
+            .into_any_element()
+    }
+
+    /// Its conversation, or why there is none.
+    fn render_conversation(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pane = self.coordinator_pane(cx);
+        if let Some(pane) = pane.and_then(|pane| self.panes.get(&pane)) {
+            return pane.item.view.clone().into_any_element();
+        }
+        let says = match &self.coordinator.refused {
+            None => language::text(cx, "workspace.coordinator.starting"),
+            Some(why) => {
+                let says = language::text(cx, "workspace.coordinator.not_there");
+                says.replace("{}", why).trim_end().to_owned()
+            }
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_sm()
+            .text_color(ui::muted())
+            .child(says)
+            .when(self.coordinator.refused.is_some(), |screen| {
+                screen.child(
+                    ActionButton::new("coordinator-again")
+                        .debug_selector(|| "coordinator-again".into())
+                        .primary()
+                        .small()
+                        .label(language::text(cx, "workspace.coordinator.again"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_coordinator(window, cx)),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

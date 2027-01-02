@@ -33,6 +33,10 @@ impl Home {
         self.comes_to_say("Sent to “Gentle”");
     }
 
+    fn chat(&mut self) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.cx.debug_bounds("coordinator-chat")
+    }
+
     /// Waits until `end` is asked to give `text` to it.
     fn coordinator_gets(&mut self, end: &Connection, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -79,57 +83,65 @@ fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     assert_eq!(home.tabs(), tabs);
 }
 
-/// It has its own place: opened, the tab stays behind it, its server is asked
-/// for it once, and the way back is the same key. From the Command center its
-/// session opens there too.
+/// One chat, at the right of whatever shows: a message of the Command center
+/// opens it there, and the same one opens over a tab, where it can be made
+/// bigger, and closes with the same key.
 #[gpui::test]
-fn it_shows_in_a_place_of_its_own(cx: &mut TestAppContext) {
+fn its_chat_shows_at_the_right_of_anything(cx: &mut TestAppContext) {
     let (mut home, _served, end) = Home::with_coordinator(cx);
     let tabs = home.tabs();
+    assert!(home.chat().is_none());
+    home.types("close what is done");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    home.coordinator_answers(&end, &asked[0]);
+    home.redraw();
+    let center = home.cx.debug_bounds("command-center-message").unwrap();
+    let chat = home.chat().unwrap();
+    assert!(chat.left() >= center.right(), "{chat:?} {center:?}");
+
     act(&home.workspace, &mut home.cx, |ws, window, cx| {
         ws.activate(0, window, cx)
     });
     home.redraw();
-    home.click("coordinator-entry");
+    assert!(home.chat().is_some());
+    home.click("coordinator-size");
     home.redraw();
-    assert!(home.cx.debug_bounds("command-center-message").is_none());
-    let asked = home.asked_all(&end, "coordinator", 1);
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
-    it.title = "Gentle".into();
-    end.send(&relay::sessions(&[it])).unwrap();
-    let id = asked[0]["id"].as_str().unwrap();
-    end.send(&relay::opened(id, COORDINATOR)).unwrap();
-    assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], COORDINATOR);
+    assert!(home.chat().unwrap().size.width > chat.size.width);
+    home.click("coordinator-size");
     home.redraw();
-    assert!(home.cx.debug_bounds("coordinator-screen").is_some());
-    assert_eq!(home.tabs(), tabs);
+    assert_eq!(home.chat().unwrap().size.width, chat.size.width);
+    let edge = home.cx.debug_bounds("coordinator-resize").unwrap().center();
+    let to = gpui_kit::point(edge.x - gpui_kit::px(60.), edge.y);
+    home.cx
+        .simulate_mouse_down(edge, gpui_kit::MouseButton::Left, Default::default());
+    for at in [
+        edge - gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(0.)),
+        to,
+    ] {
+        home.cx
+            .simulate_mouse_move(at, gpui_kit::MouseButton::Left, Default::default());
+    }
+    home.cx
+        .simulate_mouse_up(to, gpui_kit::MouseButton::Left, Default::default());
+    home.redraw();
+    assert!(home.chat().unwrap().size.width > chat.size.width);
 
     home.keys("cmd-shift-j");
     home.redraw();
-    assert!(home.cx.debug_bounds("coordinator-screen").is_none());
-    let back = |ws: &Workspace, _: &gpui_kit::App| (ws.tab().is_some(), ws.space().unwrap().active);
-    assert_eq!(home.workspace.read_with(&home.cx, back), (true, 0));
-
-    act(&home.workspace, &mut home.cx, |ws, window, cx| {
-        ws.show_command_center(window, cx);
-        let (sessions, _) = ws.all_sessions(cx);
-        let mut its = sessions.into_iter().filter(|it| it.title == "Gentle");
-        let its = (its.next().unwrap().key, its.next().is_none());
-        assert!(its.1, "listed once");
-        ws.open_by_key(&its.0, window, cx);
-    });
+    assert!(home.chat().is_none());
+    home.click("coordinator-button");
     home.redraw();
-    assert!(home.cx.debug_bounds("coordinator-screen").is_some());
+    assert!(home.chat().is_some());
     assert_eq!(home.tabs(), tabs);
     assert!(home.asked_all(&end, "coordinator", 0).is_empty());
 }
 
-/// Its server can't start it: its place says why, and asks again.
+/// Its server can't start it: its chat says why, and asks again.
 #[gpui::test]
-fn its_place_says_why_it_is_not_there(cx: &mut TestAppContext) {
+fn its_chat_says_why_it_is_not_there(cx: &mut TestAppContext) {
     let (mut home, _served, end) = Home::with_coordinator(cx);
-    home.click("coordinator-entry");
+    home.click("coordinator-button");
     let asked = home.asked_all(&end, "coordinator", 1);
     end.send(&relay::error(&asked[0], "no Pi here")).unwrap();
     home.until("refused", |home| {
@@ -269,17 +281,16 @@ fn a_message_gentle_did_not_get_stays(cx: &mut TestAppContext) {
     assert_eq!(home.message(), "are you there");
 }
 
-/// Leaving its place ends the spoken conversation, and the Command center,
-/// which doesn't show, silences no other session.
+/// The spoken conversation goes on from one screen to another, and ends when
+/// the chat closes.
 #[gpui::test]
-fn its_place_hears_only_while_it_shows(cx: &mut TestAppContext) {
+fn its_chat_hears_until_it_closes(cx: &mut TestAppContext) {
     let (mut home, _served, end) = Home::with_coordinator(cx);
-    let other = home.agents[0].clone();
     act(&home.workspace, &mut home.cx, |ws, window, cx| {
         ws.activate(0, window, cx)
     });
     home.redraw();
-    home.click("coordinator-entry");
+    home.click("coordinator-button");
     let asked = home.asked_all(&end, "coordinator", 1);
     let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
     it.title = "Gentle".into();
@@ -292,12 +303,9 @@ fn its_place_hears_only_while_it_shows(cx: &mut TestAppContext) {
         .unwrap();
     home.until("its conversation", |home| {
         home.redraw();
-        home.cx.debug_bounds("coordinator-screen").is_some()
+        home.workspace
+            .read_with(&home.cx, |ws, cx| ws.coordinator_pane(cx).is_some())
     });
-    let muted = home
-        .cx
-        .update(|_, cx| other.read(cx).told_by_command_center(cx));
-    assert!(!muted);
     let agent = home.workspace.read_with(&home.cx, |ws, cx| {
         ws.pane_agent(ws.coordinator_pane(cx).unwrap(), cx).unwrap()
     });
@@ -307,10 +315,13 @@ fn its_place_hears_only_while_it_shows(cx: &mut TestAppContext) {
             agent.toggle_talk(cx);
         })
     });
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.show_command_center(window, cx)
+    });
     home.redraw();
     assert!(agent.read_with(&home.cx, |agent, _| agent.talking()));
     home.keys("cmd-shift-j");
     home.redraw();
-    assert!(home.cx.debug_bounds("coordinator-screen").is_none());
+    assert!(home.chat().is_none());
     assert!(!agent.read_with(&home.cx, |agent, _| agent.talking()));
 }

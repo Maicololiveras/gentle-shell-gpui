@@ -73,6 +73,8 @@ impl Workspace {
         now: Instant,
         cx: &App,
     ) -> responsive::Coexistence {
+        // The coordinator's chat is beside everything else.
+        let window = window - self.chat_width(window).map_or(0., |chat| chat + 6.);
         // One that goes keeps its room here until it is gone.
         let rails = usize::from(self.rail(ToolPlacement::Left, now) > 0.)
             + usize::from(self.rail(ToolPlacement::Right, now) > 0.);

@@ -655,8 +655,7 @@ pub struct Workspace {
     /// When the Command center went on screen, while it is there
     /// ([`Self::show_command_center`]). Never saved: every launch shows it.
     home: Option<std::time::Instant>,
-    /// The coordinator's own place, which takes the Command center's.
-    coordinator: coordinator::Screen,
+    coordinator: coordinator::Chat,
     /// Whether the Command center welcomed when the window was last drawn.
     welcomed: welcomes::Welcomes,
     /// The last read of the default model it says: a new one drops it.

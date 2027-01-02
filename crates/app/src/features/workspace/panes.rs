@@ -1241,7 +1241,6 @@ impl Workspace {
         // A machine chosen there is drawn in its place.
         if self.home.is_some()
             && self.selected_machine.is_none()
-            && !self.coordinator_shown()
             && let Some((view, _)) = &self.command_center
         {
             view.update(cx, |view, cx| view.take_keyboard(window, cx));
@@ -1252,11 +1251,7 @@ impl Workspace {
             card.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
-        let shown = match self.coordinator_shown() {
-            true => self.coordinator_pane(cx),
-            false => self.focused_pane(),
-        };
-        if let Some(pane) = shown.and_then(|id| self.panes.get(&id)) {
+        if let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id)) {
             // An agent waiting on a question hands the keyboard to it.
             match &pane.session {
                 Some(session) => session.read(cx).keyboard_target(cx).focus(window, cx),
