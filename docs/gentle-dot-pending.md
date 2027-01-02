@@ -1,5 +1,7 @@
 # Gentle Dot: what is left before a release
 
+> Older checklist, kept for its review notes. The current state is in [gentle-dot-estado.md](gentle-dot-estado.md).
+
 Work in progress. Do not merge or ship this branch yet: the independent review is not approved.
 
 ## Included

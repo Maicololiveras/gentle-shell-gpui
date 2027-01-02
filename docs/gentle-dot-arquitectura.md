@@ -13,7 +13,7 @@ sources:
 
 **Gentle Dot es un asistente integrado en Gentle Shell, no una aplicación independiente.** La burbuja, el panel principal y el teléfono son distintas formas de acceder a una conversación. Abrir otra vista no requiere duplicar el agente. La sesión dedicada de Dot sí tiene identidad propia, separada del proyecto seleccionado.
 
-**Alcance:** fotografía del árbol local de `preview/dot-current`, basado en `5ea7622`, con cambios locales incluidos. El commit base por sí solo no reproduce esta integración. Este documento distingue el código presente en la vista previa de las propuestas y las validaciones pendientes. No describe una versión publicada ni certifica su funcionamiento en todos los sistemas.
+**Alcance:** describe el prototipo de esta rama, basado en `5ea7622`, y separa el código presente de las propuestas. No describe una versión publicada. Lo que Dot debe llegar a ser está en el [plan](gentle-dot-plan.md); lo probado y los errores, en [qué hay y qué falta](gentle-dot-estado.md).
 
 ## 1. Mapa del sistema
 
@@ -81,7 +81,7 @@ En [dot_assistant.rs](../crates/app/src/features/workspace/dot_assistant.rs), lo
 
 ### Conversación fijada
 
-La acción de convertir una sesión en Dot fija un destino concreto. Cambiar de pestaña no redirige la burbuja. La ventana flotante presenta el editor existente; no monta dos copias simultáneas. Si el destino desaparece o se reemplaza, la interfaz no debe escoger otro por coincidencia de título.
+**La opción de convertir una sesión en Dot se quitó de la app.** El mecanismo queda en el código y en sus pruebas. Fija un destino concreto. Cambiar de pestaña no redirige la burbuja. La ventana flotante presenta el editor existente; no monta dos copias simultáneas. Si el destino desaparece o se reemplaza, la interfaz no debe escoger otro por coincidencia de título.
 
 En [session/dot.rs](../crates/app/src/features/session/dot.rs), `DotChat`, `DotTarget`, `dot_chat`, `matches_chat` y `dot_chat_reattaching` vinculan los controles con la conversación correcta.
 
@@ -148,7 +148,7 @@ Más detalles: [personalidad y verificación de turnos](gentle-dot-persona.md).
 | Bots, asignaciones y horarios | Servidor propietario | Una programación puede seguir activa tras revocar el permiso de edición |
 | Identidad móvil | Marcador local y servidor | `dot-phone.json` conserva identidad, huella y contadores, no el texto de los objetivos |
 
-La nota compartida usa el ámbito `project`, tema `gentle-dot/shared-note`, con un máximo de 4096 bytes UTF-8. Si Engram no responde, la nota falta o el valor ya no coincide, Dot la omite. No toma silenciosamente la copia local como alternativa. El modo de privacidad impide usar esta vía de intercambio.
+La nota compartida usa el ámbito `project`, tema `gentle-dot/shared-note`, con un máximo de 4096 bytes UTF-8. Si Engram no responde, la nota falta o el valor ya no coincide, Dot la omite. No toma silenciosamente la copia local como alternativa. La burbuja discreta no interviene: oculta títulos y mensajes, pero no decide permisos.
 
 Dejar de compartir evita usos futuros por esta función. No borra la copia de Engram ni retira solicitudes enviadas anteriormente. La separación del proyecto `gentle-dot` tampoco redefine los permisos de otras herramientas de memoria configuradas por el usuario.
 
@@ -183,6 +183,8 @@ La identidad de Dot la confirma Desktop. Un mensaje, el nombre de una carpeta o 
 5. **Ejecución:** mantener los controles propios del agente, el proveedor, el servidor y la cuenta externa.
 
 [dot_permissions.rs](../crates/core/src/dot_permissions.rs) define las políticas de preguntar, permitir o denegar. Un valor ausente o inválido vuelve a preguntar. Las nueve acciones configurables separan listar sesiones, enviar mensajes, listar bots, crear bots, leer asignaciones, enviarlas, iniciarlas, leer horarios y modificarlos.
+
+**Dos interruptores generales del chat propio**, memoria de trabajo y delegación, se aplican siempre y empiezan apagados. El segundo cubre consultar sesiones, enviarles mensajes y usar subagentes. Los bots y los conectores tienen sus propios permisos.
 
 **Los controles MCP son distintos.** GPUI y Dot tienen interruptores independientes, generales y por nombre exacto de herramienta. Habilitar una herramienta no acredita una cuenta ni garantiza que el servidor esté conectado. Una llamada MCP admisible desde Dot requiere aprobación puntual. Deshabilitar una regla invalida las solicitudes correspondientes; volver a habilitarla no revive las anteriores.
 
@@ -244,7 +246,7 @@ Estos son criterios, no resultados de pruebas ejecutadas para este documento.
 - [ ] Fijar una conversación, cambiar de pestaña y devolverla sin duplicar el editor, perder el borrador ni redirigir el destino.
 - [ ] Rechazar la sustitución de la conversación o de la máquina después de mostrar una aprobación.
 - [ ] Comprobar que un proyecto llamado `gentle-dot` no adquiere por nombre la identidad del asistente.
-- [ ] Omitir la nota compartida si cambia en Engram, falla la verificación o se activa la privacidad.
+- [ ] Omitir la nota compartida si cambia en Engram o falla la verificación.
 - [ ] Bloquear una herramienta solo en Dot y comprobar que una delegación no permita eludir la regla.
 - [ ] Distinguir recepción de un mensaje, inicio de una tarea y confirmación de su resultado.
 - [ ] Desconectar la vista durante un trabajo remoto y recuperar la misma sesión sin interrumpirlo.
@@ -253,6 +255,7 @@ Estos son criterios, no resultados de pruebas ejecutadas para este documento.
 
 ## Lecturas relacionadas
 
+- [Qué debe ser Dot](gentle-dot-plan.md) y [qué hay y qué falta](gentle-dot-estado.md)
 - [Guía general de Gentle Dot](gentle-dot.md)
 - [Personalidad y contexto](gentle-dot-persona.md)
 - [Memoria y objetivos](gentle-dot-memory.md)
