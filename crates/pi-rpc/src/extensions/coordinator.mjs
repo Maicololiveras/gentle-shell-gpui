@@ -68,6 +68,16 @@ const TOOLS = [
 export default function coordinator(pi) {
   // Asked once in a row: a model that doesn't write them would never end.
   let asked = false;
+  // What happened while it worked, the last of each session: told when its turn
+  // ends and in one turn, as what is in the agent's queue can't be taken back.
+  const news = new Map();
+  const tell = () => {
+    const last = news.size - 1;
+    [...news.values()].forEach((message, at) => {
+      pi.sendMessage(message, at === last ? { triggerTurn: true } : undefined);
+    });
+    news.clear();
+  };
   for (const [tool, description, properties] of TOOLS) {
     pi.registerTool({
       name: `session_${tool}`,
@@ -79,16 +89,18 @@ export default function coordinator(pi) {
         if (answer === undefined) throw new Error('It was not done: the server did not answer.');
         const { data, error } = JSON.parse(answer);
         if (error) throw new Error(error);
+        if (tool === 'close') news.delete(params.session);
         return { content: [{ type: 'text', text: JSON.stringify(data) }], details: {} };
       },
     });
   }
   pi.registerCommand(EVENT_COMMAND, {
     description: 'What happened to a session this one opened, or to the computer. The server runs it.',
-    handler: async (args) => {
+    handler: async (args, context) => {
       const { note, session, title, happened } = JSON.parse(args);
       const content = note ?? `The session "${title}" (${session}) ${happened}.`;
-      pi.sendMessage({ customType: EVENT, content, details: { session, title, happened }, display: true }, { triggerTurn: true, deliverAs: 'followUp' });
+      news.set(session, { customType: EVENT, content, details: { session, title, happened }, display: true });
+      if (context.isIdle()) tell();
     },
   });
   pi.on('before_agent_start', ({ systemPrompt }, { cwd }) => ({ systemPrompt: `${systemPrompt}${PROMPT}\n## Your notes\n\n${notes(cwd) || 'None yet.'}\n` }));
@@ -96,6 +108,7 @@ export default function coordinator(pi) {
     const { tokens, contextWindow } = context.getContextUsage() ?? {};
     asked = !asked && !aborted && tokens > Math.min(LONG, contextWindow / 2);
     if (asked) pi.sendMessage({ customType: PUT_AWAY, content: ASK, display: false }, { triggerTurn: true, deliverAs: 'followUp' });
+    else if (!aborted) tell();
   });
   // Once its notes are written, as it was asked and not in a later turn, the
   // model reads from there on. The user still has the whole conversation.
