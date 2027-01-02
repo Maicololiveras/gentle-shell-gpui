@@ -230,9 +230,56 @@ mod tests {
             assert_eq!(ws.spaces[4].root, data.join("b"));
             // Dot's folder can't be asked for either.
             let name = "taken".to_string();
-            let reserved = Command::Create { name, root };
+            let reserved = Command::Create {
+                name,
+                root: root.clone(),
+            };
             assert!(ws.workspace_command(reserved, window, cx).is_err());
             assert_eq!(ws.spaces.len(), 5);
+            let name = "A".to_string();
+            let reserved = Command::SetRoot { name, root };
+            assert!(ws.workspace_command(reserved, window, cx).is_err());
+            assert_eq!(ws.spaces[1].root, data.join("a"));
+        });
+    }
+
+    #[gpui::test]
+    fn commands_and_launch_prompts_leave_dot_alone(cx: &mut TestAppContext) {
+        use gentle_core::workspace_commands::{Command, Output};
+
+        if isolated(
+            "features::workspace::sidebars::dot::tests::commands_and_launch_prompts_leave_dot_alone",
+        ) {
+            return;
+        }
+        let data = crate::shared::data_dir::app().unwrap();
+        let root = data.join("dot-workspace");
+        let project = data.join("a");
+        for folder in [&root, &project] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let spaces = vec![
+            Space::new("Gentle Dot".into(), dunce::canonicalize(root).unwrap()),
+            Space::new("A".into(), project),
+        ];
+        let (workspace, mut main) = drawn_workspaces(cx, spaces, 0, 1200., 1.);
+        workspace.update_in(&mut main, |ws, window, cx| {
+            let listed = ws.workspace_command(Command::List, window, cx).unwrap();
+            let Output::Workspaces(listed) = listed else {
+                panic!("not a list");
+            };
+            let names: Vec<_> = listed.iter().map(|info| info.name.as_str()).collect();
+            assert_eq!(names, ["A"]);
+            let name = "Gentle Dot".to_string();
+            assert!(
+                ws.workspace_command(Command::Switch { name }, window, cx)
+                    .is_err()
+            );
+            assert_eq!(ws.current, 0);
+            ws.show_launch(None, Some("hello".into()), window, cx);
+            assert_eq!(ws.current, 1);
+            assert!(ws.spaces[0].tabs.is_empty());
+            assert_eq!(ws.spaces[1].tabs.len(), 1);
         });
     }
 

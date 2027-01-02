@@ -239,6 +239,9 @@ impl Workspace {
             Command::SetRoot { name, root } => {
                 let index = self.workspace_index(&name)?;
                 let root = command_root(root)?;
+                if self.is_dot_root(&root) {
+                    return Err("That folder is reserved for Gentle Dot".into());
+                }
                 if index == self.current {
                     self.set_root(root.clone(), cx);
                 } else {
@@ -264,7 +267,12 @@ impl Workspace {
                 self.delete_workspace(index, window, cx);
                 format!("Removed workspace '{name}' (files and conversations kept)")
             }
-            Command::List => return protocol::select(self.workspace_infos(), false),
+            // Dot's is no project, but a tab opened while it shows goes there.
+            Command::List => {
+                let mut infos = self.workspace_infos();
+                infos.retain(|info| !self.is_dot_root(&info.root));
+                return protocol::select(infos, false);
+            }
             Command::Current => return protocol::select(self.workspace_infos(), true),
         };
         // Acknowledge only after the mutation and its snapshot have been saved.
@@ -288,9 +296,11 @@ impl Workspace {
     }
 
     fn workspace_index(&self, name: &str) -> Result<usize, String> {
-        self.spaces
-            .iter()
-            .position(|space| space.name.eq_ignore_ascii_case(name))
+        (0..self.spaces.len())
+            .find(|&index| {
+                self.project_space(index)
+                    .is_some_and(|space| space.name.eq_ignore_ascii_case(name))
+            })
             .ok_or_else(|| format!("Workspace '{name}' not found"))
     }
 
