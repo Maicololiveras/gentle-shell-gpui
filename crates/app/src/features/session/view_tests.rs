@@ -8255,6 +8255,39 @@ fn loaded_tool_and_shell_cards_show_their_title_subject_and_line_count(cx: &mut 
     assert!(drawn(cx, "fold:12 earlier lines"));
 }
 
+/// What the coordinator deals with another session stays in view, in its own
+/// words and with what that session said.
+#[gpui::test]
+fn what_it_says_to_a_session_stays_in_view(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let call = |id: &str, name: &str, arguments: Value| json!({"type": "toolCall", "id": id, "name": name, "arguments": arguments});
+    let gave = |id: &str, answer: Value| {
+        json!({"role": "toolResult", "toolCallId": id, "isError": false, "details": {},
+               "content": [{"type": "text", "text": answer.to_string()}]})
+    };
+    view.update(cx, |view, cx| {
+        view.transcript.load_messages(&[
+            json!({"role": "user", "content": "make the page"}),
+            json!({"role": "assistant", "stopReason": "toolUse", "content": [
+                call("t0", "session_list", json!({})),
+                call("t1", "session_open", json!({"folder": "/a/shop", "message": "Make it"})),
+                call("t2", "session_read", json!({"session": "s1"})),
+                call("t3", "session_close", json!({"session": "s1"})),
+            ]}),
+            gave("t0", json!([])),
+            gave("t1", json!({"session": "s1", "title": "shop"})),
+            gave("t2", json!({"said": "It is made", "title": "shop"})),
+            gave("t3", json!({"title": "shop"})),
+            json!({"role": "assistant", "stopReason": "stop",
+                   "content": [{"type": "text", "text": "Done."}]}),
+        ]);
+        cx.notify();
+    });
+    assert!(drawn(cx, "coordinated:Opened “shop” and asked"));
+    assert!(drawn(cx, "coordinated:“shop” said"));
+    assert!(drawn(cx, "coordinated:Closed “shop”"));
+}
+
 /// A running tool's card follows its output: the line count it shows is the
 /// latest output's.
 #[gpui::test]

@@ -163,7 +163,10 @@ fn it_opens_a_session_writes_to_it_and_each_act_is_recorded_as_its_own() {
         "message",
         &json!({"session": session, "message": "and test it"}),
     );
-    assert_eq!(said, json!({"data": {"session": session}}));
+    assert_eq!(
+        said,
+        json!({"data": {"session": session, "title": "project"}})
+    );
     office.has("project/lines", "and test it");
 
     let listed = office.call("list", &json!({}));
@@ -243,7 +246,10 @@ fn it_answers_what_its_session_asks() {
     office.has("state/coordinator/lines", "asks a question");
     let question = office.call("list", &json!({}))["data"][0]["question"]["id"].clone();
     let answer = json!({"session": session, "question": question, "answer": true});
-    assert_eq!(office.call("answer", &answer), json!({"data": {}}));
+    assert_eq!(
+        office.call("answer", &answer),
+        json!({"data": {"title": "project"}})
+    );
     office.has("project/answers", r#""confirmed":true"#);
 }
 
@@ -275,7 +281,10 @@ fn it_closes_its_session_only_when_nothing_would_be_lost() {
     office.call("answer", &answer);
     assert!(listed_ids(&office.client).contains(&session));
     quiet();
-    assert_eq!(office.close(&session), json!({"data": {}}));
+    assert_eq!(
+        office.close(&session),
+        json!({"data": {"title": "project"}})
+    );
     until_listed(&office.client, &[COORDINATOR]);
 }
 
@@ -290,12 +299,18 @@ fn it_stops_a_turn_and_puts_to_sleep_and_a_message_wakes_it() {
     );
     office.follow(&session);
     office.does(&session, "run");
-    assert_eq!(office.call("stop", &its), json!({"data": {}}));
+    assert_eq!(
+        office.call("stop", &its),
+        json!({"data": {"title": "project"}})
+    );
     office.has("project/lines", r#""type":"abort""#);
     office.does(&session, "settle");
     office.leave(&session);
     quiet();
-    assert_eq!(office.call("sleep", &its), json!({"data": {}}));
+    assert_eq!(
+        office.call("sleep", &its),
+        json!({"data": {"title": "project"}})
+    );
     assert_eq!(
         office.call("list", &json!({}))["data"][0]["hibernated"],
         true
@@ -337,7 +352,10 @@ fn it_does_not_close_a_session_a_tab_holds_asleep() {
     office.leave(&session);
     quiet();
     let its = json!({"session": session});
-    assert_eq!(office.call("sleep", &its), json!({"data": {}}));
+    assert_eq!(
+        office.call("sleep", &its),
+        json!({"data": {"title": "project"}})
+    );
     office.client.send(&relay::hold(&session)).unwrap();
     assert!(listed_ids(&office.client).contains(&session));
     assert_eq!(

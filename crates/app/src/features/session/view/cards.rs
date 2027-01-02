@@ -362,7 +362,17 @@ fn custom_look(kind: &str, details: &serde_json::Value, cx: &App) -> CustomLook 
         // coordinator.mjs: what happened to a session it opened.
         "gentle-coordinator.event" => look(
             IconName::Info,
-            language::text(cx, "session.cards.session_news"),
+            match (details["title"].as_str(), details["happened"].as_str()) {
+                (Some(title), Some(happened)) => {
+                    let key = match happened {
+                        "finished its turn" => "session.cards.session_finished",
+                        "asks a question" => "session.cards.session_asks",
+                        _ => "session.cards.session_failed",
+                    };
+                    language::text(cx, key).replace("{}", title)
+                }
+                _ => language::text(cx, "session.cards.session_news"),
+            },
             Tone::Info,
         ),
         other => look(IconName::Info, other.to_string(), Tone::Muted),

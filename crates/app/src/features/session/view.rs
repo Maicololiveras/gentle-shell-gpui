@@ -33,6 +33,7 @@ mod activity;
 pub(crate) mod attach;
 mod cards;
 mod composer;
+mod coordinated;
 mod dialogs;
 mod editor_keys;
 mod effort;
@@ -1592,6 +1593,9 @@ impl SessionView {
             }
             Item::Tool { name, .. } if name == gentle_core::genui::TOOL => {
                 self.genui.render_tool(ix, item, cx)
+            }
+            Item::Tool { name, .. } if gentle_core::transcript::steps::with_a_session(name) => {
+                self.render_coordinated(ix, item, cx)
             }
             Item::Custom { kind, details, .. } if kind == gentle_core::genui::EVENT_MESSAGE => {
                 self.genui.render_event(ix, details, cx)

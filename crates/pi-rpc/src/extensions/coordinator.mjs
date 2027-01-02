@@ -88,7 +88,7 @@ export default function coordinator(pi) {
     handler: async (args) => {
       const { note, session, title, happened } = JSON.parse(args);
       const content = note ?? `The session "${title}" (${session}) ${happened}.`;
-      pi.sendMessage({ customType: EVENT, content, display: true }, { triggerTurn: true, deliverAs: 'followUp' });
+      pi.sendMessage({ customType: EVENT, content, details: { session, title, happened }, display: true }, { triggerTurn: true, deliverAs: 'followUp' });
     },
   });
   pi.on('before_agent_start', ({ systemPrompt }, { cwd }) => ({ systemPrompt: `${systemPrompt}${PROMPT}\n## Your notes\n\n${notes(cwd) || 'None yet.'}\n` }));

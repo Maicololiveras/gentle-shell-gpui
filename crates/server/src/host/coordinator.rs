@@ -139,7 +139,22 @@ impl Server {
         }
     }
 
+    /// What `call` gives, with the title of the session it was about, which its
+    /// conversation shows also once that session is closed.
     fn coordinate(self: &Arc<Self>, call: &Value) -> Result<Value, String> {
+        let title = |id: &Value| {
+            let mut state = self.state.lock().unwrap();
+            Some(state.session(id.as_str()?)?.title.clone())
+        };
+        let before = title(&call["params"]["session"]);
+        let mut done = self.does(call)?;
+        if let Some(title) = before.or_else(|| title(&done["session"])) {
+            done["title"] = json!(title);
+        }
+        Ok(done)
+    }
+
+    fn does(self: &Arc<Self>, call: &Value) -> Result<Value, String> {
         let (tool, params) = (call["tool"].as_str().unwrap_or_default(), &call["params"]);
         match tool {
             "list" => return Ok(self.listed_for_it()),

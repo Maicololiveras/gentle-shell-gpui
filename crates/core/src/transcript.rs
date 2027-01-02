@@ -138,7 +138,9 @@ pub enum Item {
 /// and the other items are not steps.
 pub fn step_open_by_default(item: &Item) -> Option<bool> {
     match item {
-        Item::Tool { name, .. } if name == crate::genui::TOOL => None,
+        Item::Tool { name, .. } if name == crate::genui::TOOL || steps::with_a_session(name) => {
+            None
+        }
         Item::Tool { status, images, .. } => {
             Some(*status == ToolStatus::Failed || !images.is_empty())
         }

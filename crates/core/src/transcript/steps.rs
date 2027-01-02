@@ -69,9 +69,25 @@ impl StepKind {
     }
 }
 
+/// Whether tool `name` is how the coordinator (coordinator.mjs) deals with one
+/// other session: the user always sees what it says and does there.
+pub fn with_a_session(name: &str) -> bool {
+    matches!(
+        name,
+        "session_open"
+            | "session_read"
+            | "session_message"
+            | "session_answer"
+            | "session_stop"
+            | "session_sleep"
+            | "session_close"
+    )
+}
+
 /// Whether `item` is a step that can hide in a run: a tool that runs or
 /// finished well (a failed one stays in view), with no pictures to show,
-/// and not the generative-UI tool, which is a live card of its own.
+/// and neither the generative-UI tool nor the coordinator's talk with the
+/// other sessions, which are cards of their own.
 fn groupable(item: &Item) -> bool {
     match item {
         Item::Tool {
@@ -79,7 +95,12 @@ fn groupable(item: &Item) -> bool {
             status,
             images,
             ..
-        } => *status != ToolStatus::Failed && images.is_empty() && name != crate::genui::TOOL,
+        } => {
+            *status != ToolStatus::Failed
+                && images.is_empty()
+                && name != crate::genui::TOOL
+                && !with_a_session(name)
+        }
         _ => false,
     }
 }
@@ -356,6 +377,7 @@ mod tests {
             user,
             shot,
             done(crate::genui::TOOL),
+            done("session_message"),
             tool("bash", ToolStatus::Failed),
         ] {
             let items = [
