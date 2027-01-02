@@ -11,6 +11,7 @@ mod devices;
 mod general;
 mod hotkeys;
 mod integrations;
+pub(crate) use integrations::request_mcp_registration;
 mod remote_access;
 mod updates;
 
@@ -44,6 +45,7 @@ impl SettingsView {
                     .child(self.telemetry_section(cx)),
             ),
             SettingsPage::GeneralFeedback => Some(page_.child(self.bug_report_section(cx))),
+            SettingsPage::GentleDot => Some(general::gentle_dot(cx)),
             SettingsPage::AppearanceWorkspace
             | SettingsPage::AppearanceTools
             | SettingsPage::AppearanceTypography
@@ -71,7 +73,7 @@ impl SettingsView {
             SettingsPage::DevicesDevices => Some(devices::devices(self, cx)),
             SettingsPage::DevicesBrowser => Some(page_.child(self.browser_section(cx))),
             SettingsPage::IntegrationsMcp => {
-                snapshot.map(|s| page_.child(integrations::mcp(s, cx)))
+                snapshot.map(|s| page_.child(integrations::mcp(s, self.mcp_jump.as_ref(), cx)))
             }
             SettingsPage::IntegrationsMaestro => Some(integrations::maestro(self, cx)),
             SettingsPage::IntegrationsMusic => Some(page_.child(self.music_section(cx))),

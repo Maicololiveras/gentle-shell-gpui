@@ -124,6 +124,7 @@ pub(super) enum SettingsPage {
     GeneralWorkspaces,
     GeneralDiagnostics,
     GeneralFeedback,
+    GentleDot,
     AppearanceWorkspace,
     AppearanceTools,
     AppearanceTypography,
@@ -166,12 +167,13 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
         Self::GeneralDiagnostics,
         Self::GeneralFeedback,
+        Self::GentleDot,
         Self::AppearanceWorkspace,
         Self::AppearanceTools,
         Self::AppearanceTypography,
@@ -232,6 +234,13 @@ impl SettingsPage {
                 "settings.nav.general.diagnostics",
                 "settings.nav.general.diagnostics.description",
                 "diagnostics performance cpu memory slow record recording telemetry usage anonymous",
+            ),
+            Self::GentleDot => (
+                C::General,
+                "settings-nav-gentle-dot",
+                "dot.title",
+                "dot.description",
+                "companion bubble burbuja avatar",
             ),
             Self::GeneralFeedback => (
                 C::General,
