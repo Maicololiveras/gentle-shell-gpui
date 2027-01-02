@@ -13,6 +13,7 @@ use gentle_core::workspaces::{ProjectSection, project_sections};
 mod accordion;
 mod bots;
 mod compact;
+mod dot;
 mod keys;
 mod machine_spaces;
 mod machines;
@@ -333,7 +334,7 @@ impl Workspace {
             .map(|(index, space)| SpaceEntry {
                 index,
                 name: space.name.clone().into(),
-                mark: Mark::of(space),
+                mark: Mark::of(space, cx),
                 current: self.workspace_selected(index),
                 activity: self.space_activity(space, cx),
                 tabs: space
@@ -345,12 +346,25 @@ impl Workspace {
             .collect()
     }
 
-    fn sidebar_project_sections(&self) -> Vec<ProjectSection<'_>> {
-        project_sections(
-            self.spaces
-                .iter()
-                .map(|space| space.project_group.as_deref()),
-        )
+    pub(super) fn sidebar_project_sections(&self) -> Vec<ProjectSection<'_>> {
+        // Keep the original indexes for tab actions, but never let Dot place a group.
+        let dot = self
+            .spaces
+            .iter()
+            .position(|space| is_dot_workspace(&space.root));
+        let mut sections =
+            project_sections(self.spaces.iter().enumerate().map(|(index, space)| {
+                if Some(index) == dot {
+                    None
+                } else {
+                    space.project_group.as_deref()
+                }
+            }));
+        if let Some(dot) = dot {
+            sections
+                .retain(|section| !matches!(section, ProjectSection::Workspace(i) if *i == dot));
+        }
+        sections
     }
 
     fn toggle_sidebar_project(&mut self, name: &str, cx: &mut Context<Self>) {

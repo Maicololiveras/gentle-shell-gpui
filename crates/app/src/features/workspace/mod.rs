@@ -22,7 +22,7 @@ use crate::features::canvas::{CanvasEvent, CanvasView};
 use crate::features::docs::{DocsEvent, DocsView};
 use crate::features::explorer::{ExplorerEvent, ExplorerView};
 use crate::features::files::FileTreeView;
-use crate::features::memory::{MemoryEvent, MemoryView};
+use crate::features::memory::{DOT_PROJECT, MemoryEvent, MemoryView};
 use crate::features::notices::{self, Notices};
 use crate::features::onboarding::{OnboardingEvent, OnboardingView, Probe};
 use crate::features::palette::{
@@ -57,6 +57,8 @@ mod closed;
 mod command_center;
 mod commands;
 mod continue_last;
+mod dot_assistant;
+pub(crate) use dot_assistant::is_dot_workspace;
 mod floating_terminal;
 pub(crate) mod last_tab;
 mod layout;
@@ -479,9 +481,12 @@ fn next_space_id() -> u64 {
 
 /// One named workspace.
 struct Space {
+    dot_assistant: Option<dot_assistant::Assistant>,
     /// Stable while the app runs, across reorder and rename; not saved.
     id: u64,
     name: String,
+    // Only names generated in this session can safely be replaced on exit.
+    auto_dot_name: bool,
     root: PathBuf,
     last_active: u64,
     tabs: Vec<Tab>,
@@ -500,7 +505,9 @@ impl Space {
     fn new(name: String, root: PathBuf) -> Self {
         Self {
             id: next_space_id(),
+            dot_assistant: None,
             name,
+            auto_dot_name: false,
             root,
             last_active: workspaces::now(),
             tabs: Vec::new(),
@@ -811,6 +818,16 @@ impl Workspace {
         })
     }
 
+    fn restore_tab(&mut self, saved: SavedTab) -> Tab {
+        let id = self.alloc_id();
+        self.restore_tab_stamps(id, saved.stamps);
+        Tab {
+            id,
+            pinned: saved.pinned,
+            state: TabState::Unbuilt(saved),
+        }
+    }
+
     /// Restores the saved workspaces. `folder` (the command-line argument)
     /// selects the workspace rooted there, creating it when new; `prompt`
     /// opens in a new agent tab.
@@ -832,7 +849,9 @@ impl Workspace {
                 restored.push((w.tabs, w.active_tab));
                 Space {
                     id: next_space_id(),
+                    dot_assistant: None,
                     name: w.name,
+                    auto_dot_name: false,
                     root: w.root,
                     last_active: w.last_active,
                     tabs: Vec::new(),
@@ -1022,7 +1041,12 @@ impl Workspace {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     crate::shared::diagnostics::tick();
-                    let Ok(()) = this.update(cx, |this, cx| this.refresh_titles(cx)) else {
+                    let Ok(()) = this.update(cx, |this, cx| {
+                        this.refresh_titles(cx);
+                        this.check_dot_welcome(cx);
+                        this.refresh_watches(cx);
+                        this.refresh_dot_phone(cx);
+                    }) else {
                         break;
                     };
                 }
@@ -1035,22 +1059,14 @@ impl Workspace {
         for (index, (tabs, active)) in restored.into_iter().enumerate() {
             let tabs: Vec<Tab> = tabs
                 .into_iter()
-                .map(|saved| {
-                    let id = this.alloc_id();
-                    this.restore_tab_stamps(id, saved.stamps);
-                    Tab {
-                        id,
-                        pinned: saved.pinned,
-                        state: TabState::Unbuilt(saved),
-                    }
-                })
+                .map(|saved| this.restore_tab(saved))
                 .collect();
             let space = &mut this.spaces[index];
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;
         }
         this.restore_unsent(saved.command_center, window, cx);
-        this.show_launch(folder, prompt, window, cx);
+        this.show_initial(folder, prompt, url.is_some(), window, cx);
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }

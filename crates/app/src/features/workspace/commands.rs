@@ -136,6 +136,7 @@ impl Workspace {
             self.spaces[index].name = previous;
             return Unavailable;
         }
+        self.spaces[index].auto_dot_name = false;
         cx.notify();
         Renamed
     }
@@ -215,13 +216,7 @@ impl Workspace {
             Command::SetRoot { name, root } => {
                 let index = self.workspace_index(&name)?;
                 let root = command_root(root)?;
-                if index == self.current {
-                    self.set_root(root.clone(), cx);
-                } else {
-                    self.spaces[index].root = root.clone();
-                    self.schedule_save(cx);
-                    cx.notify();
-                }
+                self.set_workspace_root(index, root.clone(), cx);
                 format!("Workspace '{name}' root: {}", root.display())
             }
             Command::Remove { name, force } => {
@@ -666,10 +661,12 @@ mod tests {
             }
 
             assert!(!root.exists());
+            ws.spaces[1].auto_dot_name = true;
             assert_eq!(
                 ws.guarded_workspace_rename(request("Before", &root, "After"), cx),
                 RenameOutcome::Renamed
             );
+            assert!(!ws.spaces[1].auto_dot_name);
             assert!(!root.exists());
             let mut expected: serde_json::Value = serde_json::from_str(&before).unwrap();
             expected["workspaces"][1]["name"] = "After".into();
@@ -747,6 +744,7 @@ mod tests {
             let listed = ws.workspace_command(Command::List, window, cx).unwrap();
             let blocked = file.with_extension("json.tmp");
             std::fs::create_dir(&blocked).unwrap();
+            ws.spaces[0].auto_dot_name = true;
             assert_eq!(
                 ws.guarded_workspace_rename(
                     Rename {
@@ -758,6 +756,7 @@ mod tests {
                 ),
                 RenameOutcome::Unavailable
             );
+            assert!(ws.spaces[0].auto_dot_name);
             assert!(blocked.is_dir());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
             assert_eq!(

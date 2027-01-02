@@ -236,6 +236,15 @@ impl SessionView {
             .or_else(|| self.live.pending.as_ref().map(|p| p.since))
     }
 
+    pub(super) fn show_dot_briefing(&mut self, text: String, cx: &mut Context<Self>) {
+        let count = self.transcript.items.len();
+        self.dot_briefing = Some((self.conversation(), count, text));
+        // The scrollable footer follows the header, items and pending rows.
+        let footer = count + self.tail_rows().len();
+        self.list.remeasure_items(footer..footer + 1);
+        cx.notify();
+    }
+
     /// The empty state (hero and banner) shows.
     pub(super) fn hero_shown(&self) -> bool {
         self.transcript.items.is_empty() && self.live.pending.is_none()
@@ -371,6 +380,14 @@ impl SessionView {
         self.sync_live(cx);
         self.sync_genui_live(cx);
         let tail = self.tail_rows();
+        if self.dot_briefing.as_ref().is_some_and(|(id, count, _)| {
+            *id != self.conversation()
+                || *count != self.transcript.items.len()
+                || self.live.pending.is_some()
+                || self.history.is_detached()
+        }) {
+            self.dot_briefing = None;
+        }
         let header = HeaderKey {
             hero: self.hero_shown(),
             backend: match self.backend.status {
@@ -1156,22 +1173,27 @@ impl SessionView {
             .items_center()
             .gap_1()
             .pt(rems(80. / 16.))
-            .child(crate::shared::banner::banner(
-                self.banner,
-                scale,
-                self.banner_reveal,
-            ))
-            .child(
-                div()
-                    .font_family(ui::mono())
-                    .text_size(ui::code_rems(12.))
-                    .text_color(ui::faint())
-                    .child(if version.is_empty() {
-                        String::new()
-                    } else {
-                        format!("v{version}")
-                    }),
-            )
+            .map(|hero| {
+                if self.detached_window().is_some() {
+                    return hero.child(crate::features::companion::welcome(cx));
+                }
+                hero.child(crate::shared::banner::banner(
+                    self.banner,
+                    scale,
+                    self.banner_reveal,
+                ))
+                .child(
+                    div()
+                        .font_family(ui::mono())
+                        .text_size(ui::code_rems(12.))
+                        .text_color(ui::faint())
+                        .child(if version.is_empty() {
+                            String::new()
+                        } else {
+                            format!("v{version}")
+                        }),
+                )
+            })
             .when(needs_sign_in, |this| {
                 this.child(ui::appear(
                     "hero-sign-in-card",
@@ -2800,8 +2822,17 @@ impl SessionView {
                     div().w_full().px_3().py_2().child(indicator),
                 )
             }
-            // The column's bottom padding.
-            Row::Footer => return div().h(rems(32. / 16.)).into_any_element(),
+            Row::Footer => {
+                let Some((_, _, text)) = &self.dot_briefing else {
+                    return div().h(rems(32. / 16.)).into_any_element();
+                };
+                div()
+                    .w_full()
+                    .pb(rems(32. / 16.))
+                    .debug_selector(|| "dot-briefing".into())
+                    .child(notice_card(NoticeLevel::Info, text))
+                    .into_any_element()
+            }
         };
         let narrow = self.pane_width.get() < NARROW;
         // Rows of consecutive steps sit close together: the top padding
@@ -3107,10 +3138,15 @@ impl Render for SessionView {
                 ),
             })
             .map(|main| {
-                let (composer, strip) = self.render_composer(rem_size, window, cx);
+                let style = if narrow && self.detached_window().is_some() {
+                    InputStyle::Pill
+                } else {
+                    super::input_style::style(cx)
+                };
+                let (composer, strip) = self.render_composer(style, narrow, rem_size, window, cx);
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
-                let dock = super::input_style::style(cx) == InputStyle::Bar;
+                let dock = style == InputStyle::Bar;
                 main.child(
                     h_flex()
                         .w_full()

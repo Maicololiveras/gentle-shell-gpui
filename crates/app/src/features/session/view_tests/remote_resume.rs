@@ -56,7 +56,7 @@ fn remote_tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestC
 /// [`MACHINE`]'s server as the tab reaches it: what the tab sends arrives
 /// on `host`, and what the host sends is handed to `session`, whose items
 /// the tab applies.
-struct Played {
+pub(crate) struct Played {
     session: Arc<RemoteSession>,
     items: async_channel::Receiver<Incoming>,
     host: async_channel::Receiver<Value>,
@@ -147,6 +147,145 @@ impl Played {
             .map(|document| document["params"].clone())
             .collect()
     }
+}
+
+impl SessionView {
+    /// Keep the loopback host alive for as long as the editor is in use.
+    pub(crate) fn attach_test_chat(tab: &Entity<Self>, cx: &mut VisualTestContext) -> Played {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let mut played = Played::attach(tab, cx);
+        tab.update(cx, |view, cx| {
+            view.follow_served(Some("7".into()));
+            view.workspace_linked(cx);
+            assert!(view.dot_chat().is_none());
+        });
+        played.play(tab, cx, &studio, |cx| {
+            tab.read_with(cx, |view, _| view.dot_chat().is_some())
+        });
+        played
+    }
+}
+
+#[gpui::test]
+fn detached_file_load_returns_to_the_editor(cx: &mut TestAppContext) {
+    if crate::features::workspace::isolate_test_homes(
+        "features::session::view_tests::remote_resume::detached_file_load_returns_to_the_editor",
+    ) {
+        return;
+    }
+    return_during_file_work(cx, false);
+}
+
+#[gpui::test]
+fn detached_file_check_sends_once_after_return(cx: &mut TestAppContext) {
+    if crate::features::workspace::isolate_test_homes(
+        "features::session::view_tests::remote_resume::detached_file_check_sends_once_after_return",
+    ) {
+        return;
+    }
+    return_during_file_work(cx, true);
+}
+
+fn return_during_file_work(cx: &mut TestAppContext, checking: bool) {
+    use gpui_kit::AnyWindowHandle;
+
+    let dir = crate::TestDir::new();
+    let report = dir.0.join("report.pdf");
+    std::fs::write(&report, b"%PDF-1.7\n").unwrap();
+    let (tab, home) = super::tab_in(cx, dir.0.clone());
+    let mut played = SessionView::attach_test_chat(&tab, home);
+    super::type_text(&tab, home, "send the report");
+    if checking {
+        tab.update_in(home, |view, window, cx| {
+            view.attach_paths(vec![report.clone()], window, cx);
+        });
+        home.run_until_parked();
+        assert_eq!(super::files(&tab, home), std::slice::from_ref(&report));
+    }
+    let handle = home.update(|window, _| window.window_handle());
+    let chat: AnyWindowHandle = cx
+        .add_window(|window, cx| {
+            tab.update(cx, |view, cx| view.detach_chat(window, cx));
+            super::Pane(tab.clone())
+        })
+        .into();
+    cx.update(|cx| {
+        chat.update(cx, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        // Resolve the same window as the pending WeakEntity::update_in callback.
+        cx.with_window(tab.entity_id(), |window, cx| {
+            assert_eq!(window.window_handle().window_id(), chat.window_id());
+            tab.update(cx, |view, cx| {
+                if checking {
+                    view.submit(window, cx);
+                    assert!(view.checking_files);
+                    view.submit(window, cx);
+                } else {
+                    view.attach_paths(vec![report.clone()], window, cx);
+                    assert!(view.files.is_empty());
+                }
+            });
+            // Close before the foreground executor can apply the disk result.
+            window.remove_window();
+        })
+        .expect("the rendered session has a current window");
+    });
+    cx.update(|cx| {
+        assert!(chat.update(cx, |_, _, _| ()).is_err());
+        let view = tab.read(cx);
+        if checking {
+            assert!(view.checking_files);
+        } else {
+            assert!(view.files.is_empty());
+        }
+    });
+    cx.run_until_parked();
+    let cx = &mut VisualTestContext::from_window(handle, cx);
+    tab.read_with(cx, |view, _| {
+        assert!(view.detached_window().is_none());
+        assert!(
+            !view.checking_files,
+            "the next Enter must be able to check files"
+        );
+    });
+    if !checking {
+        assert_eq!(super::files(&tab, cx), [report]);
+        assert_eq!(super::composer_text(&tab, cx), "send the report");
+        super::press_enter(&tab, cx);
+        cx.run_until_parked();
+    }
+    assert!(super::files(&tab, cx).is_empty());
+    assert_eq!(super::composer_text(&tab, cx), "");
+
+    // Fence the wire after draining both presses, so a duplicate cannot hide
+    // behind the first prompt's arrival.
+    let barrier = std::cell::Cell::new(false);
+    let _response = played.session.request(json!({"type": "get_state"}));
+    played.play(
+        &tab,
+        cx,
+        &|message| {
+            if message["command"]["type"] == "get_state" {
+                barrier.set(true);
+            }
+            studio(message)
+        },
+        |_| barrier.get(),
+    );
+    let prompts: Vec<_> = played
+        .sent
+        .iter()
+        .filter(|message| message["command"]["type"] == "prompt")
+        .map(|message| &message["command"])
+        .collect();
+    assert_eq!(
+        prompts,
+        [&json!({"type": "prompt", "message": "send the report\n\nAttached files:\n- report.pdf"})]
+    );
 }
 
 /// Losing the link after the relay queues its snapshot but before the UI

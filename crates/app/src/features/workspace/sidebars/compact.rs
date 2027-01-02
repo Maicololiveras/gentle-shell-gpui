@@ -412,6 +412,7 @@ impl Workspace {
                 d.child(self.sidebar_compact_button(true, cx).test_support())
             })
             .child(self.command_center_entry(Entry::Tile { width: TILE_WIDTH }, cx))
+            .child(self.dot_sidebar_entry(true, cx))
             .child(list)
             .child(Self::new_workspace_button(
                 "compact-new-workspace",

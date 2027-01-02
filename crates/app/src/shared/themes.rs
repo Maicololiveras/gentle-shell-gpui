@@ -178,7 +178,7 @@ pub(crate) fn read_key(path: &Path, key: &str) -> Option<Value> {
 /// The settings file's keys, to change some and write it back: none when the
 /// file doesn't exist yet, an error when it exists but can't be read or isn't
 /// a JSON object, so a save never replaces settings it couldn't read.
-fn settings_to_update(path: &Path) -> std::io::Result<serde_json::Map<String, Value>> {
+pub(crate) fn settings_to_update(path: &Path) -> std::io::Result<serde_json::Map<String, Value>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),

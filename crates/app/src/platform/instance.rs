@@ -12,7 +12,7 @@
 //! `%APPDATA%`).
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read as _, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,6 +22,9 @@ use pi_rpc::workspace_ipc::{
     Create, CreateOutcome, INSTANCE_FILE, InstanceRecord, Operation, Rename, RenameOutcome,
 };
 use serde::{Deserialize, Serialize};
+
+mod dot_action;
+pub use dot_action::{DotReply, DotRequest, dot_action};
 
 /// What a second launch asks the running app to do.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -54,11 +57,105 @@ struct Message {
     browser: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<WorkspaceRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dot_persona: Option<PersonaQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dot_action: Option<DotRequest>,
 }
+
+/// The conversation an agent's extension says it runs, matched against the
+/// app's own live sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DotPersona {
+    pub session_id: String,
+    pub session_file: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonaQuery {
+    #[serde(flatten)]
+    pub session: DotPersona,
+    /// A message the person typed starts a run, with nothing else queued.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) include_memory: bool,
+}
+
+impl PersonaQuery {
+    pub(crate) fn context_only() -> serde_json::Value {
+        serde_json::json!({"active":false,"dedicated":true})
+    }
+
+    pub fn answer(
+        &self,
+        active: bool,
+        dedicated: bool,
+        read: impl FnOnce() -> Option<String>,
+        verified: Option<&str>,
+    ) -> serde_json::Value {
+        if !active || !self.include_memory {
+            return active.into();
+        }
+        let mut answer = serde_json::json!({"active":true});
+        if dedicated {
+            answer["dedicated"] = true.into();
+        }
+        if let Some(verified) = verified
+            && let Some(memory) =
+                read().filter(|s| !s.is_empty() && s.len() <= 4096 && s == verified)
+        {
+            answer["memory"] = memory.into();
+        } else if !dedicated {
+            return true.into();
+        }
+        answer
+    }
+}
+
+/// Why an agent's extension got no answer about its conversation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DotUnavailable {
+    /// The app that started the agent ended or another one took its place:
+    /// only a restart gives the agent an app to ask again.
+    OwnerGone,
+    /// No usable answer in time. The next lookup may get one.
+    Unanswered,
+}
+
+impl DotUnavailable {
+    /// What `--dot-persona` exits with (`gentle-dot-persona.ts` reads it).
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::OwnerGone => 3,
+            Self::Unanswered => 1,
+        }
+    }
+}
+
+/// How long the app may take to say whether a conversation is Dot's. A busy
+/// window costs the agent its connectors for a whole run, so this outlasts a
+/// slow frame; the extension's attempts (`ATTEMPT_MS`) outlast it in turn.
+const PERSONA_ANSWER: Duration = Duration::from_millis(1200);
+
+/// Longest line a peer may send, checked before its token. Browser operations
+/// may carry images, so this only stops a peer from filling memory.
+const MAX_LINE: u64 = 32 << 20;
 
 /// What reaches the running app from a later launch or a command.
 pub enum Incoming {
     Open(OpenRequest),
+    DotAction {
+        request: DotRequest,
+        reply: DotReply,
+        expires: std::time::Instant,
+    },
+    DotPersona {
+        query: PersonaQuery,
+        reply: std::sync::mpsc::Sender<serde_json::Value>,
+    },
     Workspace {
         command: WorkspaceCommand,
         reply: std::sync::mpsc::Sender<WorkspaceReply>,
@@ -177,6 +274,8 @@ fn forward(path: &Path, request: &OpenRequest) -> bool {
     let message = Message {
         token: record.token,
         request: request.clone(),
+        dot_action: None,
+        dot_persona: None,
         browser: None,
         workspace: None,
     };
@@ -217,6 +316,8 @@ fn browser_at(
         token: record.token,
         request: OpenRequest::default(),
         browser: Some(op.clone()),
+        dot_action: None,
+        dot_persona: None,
         workspace: None,
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
@@ -227,6 +328,103 @@ fn browser_at(
         .read_line(&mut reply)
         .map_err(|_| "the app didn't answer in time".to_string())?;
     serde_json::from_str(reply.trim()).map_err(|_| "the app didn't answer".to_string())
+}
+
+/// Ask the app that started this agent, process `pid`, whether `query` is the
+/// conversation open in Gentle Dot's chat. The extension supplies only that
+/// process and its session: the instance token and its transport stay inside
+/// the app's executable.
+pub fn dot_persona(pid: u32, query: PersonaQuery) -> Result<serde_json::Value, DotUnavailable> {
+    let path = std::env::var_os(AGENT_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(DotUnavailable::Unanswered)?;
+    dot_persona_at(&path, pid, query)
+}
+
+/// A connection to the app `pid`, and its token. Another instance recorded in
+/// its place is never used, so an agent can't move to an app that didn't
+/// start it.
+fn dot_connection(path: &Path, pid: u32) -> Result<(TcpStream, String), DotUnavailable> {
+    let lost = || match owner_is_running(pid) {
+        true => DotUnavailable::Unanswered,
+        false => DotUnavailable::OwnerGone,
+    };
+    let record = record(path).ok_or_else(lost)?;
+    if pid == 0 || record.pid != pid {
+        return Err(DotUnavailable::OwnerGone);
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], record.port));
+    let timeout = Duration::from_millis(300);
+    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|_| lost())?;
+    // Check after connect: a new listener may have claimed a closed app's
+    // port. Don't disclose the token or session to it, even on loopback.
+    if !owner_is_running(pid) {
+        return Err(DotUnavailable::OwnerGone);
+    }
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(|_| DotUnavailable::Unanswered)?;
+    Ok((stream, record.token))
+}
+
+fn dot_persona_at(
+    path: &Path,
+    pid: u32,
+    query: PersonaQuery,
+) -> Result<serde_json::Value, DotUnavailable> {
+    let include_memory = query.include_memory;
+    let (mut stream, token) = dot_connection(path, pid)?;
+    let message = Message {
+        token,
+        dot_action: None,
+        request: OpenRequest::default(),
+        browser: None,
+        workspace: None,
+        dot_persona: Some(query),
+    };
+    let mut line = serde_json::to_vec(&message).map_err(|_| DotUnavailable::Unanswered)?;
+    line.push(b'\n');
+    let mut reply = Vec::new();
+    let limit = if include_memory { 32768 } else { 6 };
+    stream
+        .set_read_timeout(Some(PERSONA_ANSWER + Duration::from_millis(200)))
+        .and_then(|()| stream.write_all(&line))
+        .and_then(|()| stream.take(limit + 1).read_to_end(&mut reply))
+        .map_err(|_| DotUnavailable::Unanswered)?;
+    parse_persona_reply(&reply, include_memory, limit).ok_or(DotUnavailable::Unanswered)
+}
+
+fn parse_persona_reply(
+    reply: &[u8],
+    include_memory: bool,
+    limit: u64,
+) -> Option<serde_json::Value> {
+    match reply {
+        b"true\n" => Some(true.into()),
+        b"false\n" => Some(false.into()),
+        bytes if include_memory && bytes.len() <= limit as usize && bytes.ends_with(b"\n") => {
+            let data: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            if data == PersonaQuery::context_only() {
+                return Some(data);
+            }
+            if data.get("active")? != true {
+                return None;
+            }
+            let mut answer = serde_json::json!({"active":true});
+            if data["dedicated"] == true {
+                answer["dedicated"] = true.into();
+            }
+            if let Some(memory) = data.get("memory") {
+                answer["memory"] = memory.as_str().filter(|s| s.len() <= 4096)?.into();
+            } else if data["dedicated"] != true {
+                return None;
+            }
+            Some(answer)
+        }
+        _ => None,
+    }
 }
 
 /// None means no connection was made; an error after connecting must not be retried.
@@ -265,6 +463,8 @@ fn workspace_at(path: &Path, command: &WorkspaceCommand) -> Result<Option<Worksp
         request: OpenRequest::default(),
         browser: None,
         workspace: Some(WorkspaceRequest::Cli(command.clone())),
+        dot_action: None,
+        dot_persona: None,
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -326,13 +526,33 @@ fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
                 let Ok(mut stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                if BufReader::new((&stream).take(MAX_LINE + 1))
+                    .read_line(&mut line)
+                    .is_err()
+                    || line.len() as u64 > MAX_LINE
+                {
                     continue;
                 }
                 let Ok(message) = serde_json::from_str::<Message>(&line) else {
                     continue;
                 };
                 if message.token != token {
+                    continue;
+                }
+                if let Some(request) = message.dot_action {
+                    if line.len() <= dot_action::MAX_LINE && line.ends_with('\n') {
+                        let tx = tx.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("dot-action".into())
+                            .spawn(move || dot_action::answer(stream, request, &tx));
+                    }
+                    continue;
+                }
+                if let Some(query) = message.dot_persona {
+                    let tx = tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("dot-persona".into())
+                        .spawn(move || answer_dot_persona(stream, query, &tx));
                     continue;
                 }
                 if let Some(request) = message.workspace {
@@ -380,6 +600,23 @@ fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
             }
         })?;
     Ok(rx)
+}
+
+/// A late or missing answer closes the connection: it must never read as
+/// "not in Dot", which would skip the person's consent.
+fn answer_dot_persona(
+    mut stream: TcpStream,
+    query: PersonaQuery,
+    tx: &async_channel::Sender<Incoming>,
+) {
+    let (reply, answer) = std::sync::mpsc::channel();
+    if tx
+        .send_blocking(Incoming::DotPersona { query, reply })
+        .is_ok()
+        && let Ok(active) = answer.recv_timeout(PERSONA_ANSWER)
+    {
+        let _ = writeln!(stream, "{active}");
+    }
 }
 
 fn answer_workspace(
@@ -604,6 +841,259 @@ mod tests {
             Some(Ok(Output::Workspaces(Vec::new())))
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_request_is_dropped_and_the_next_one_still_arrives() {
+        let path = std::env::temp_dir()
+            .join(format!("gs-instance-limit-test-{}", std::process::id()))
+            .join("instance.json");
+        let rx = listen(&path).unwrap();
+        let mut request = OpenRequest {
+            folder: None,
+            prompt: Some("x".repeat(super::MAX_LINE as usize)),
+            url: None,
+            device: None,
+        };
+        assert!(!forward(&path, &request), "the oversized line is refused");
+        assert!(rx.try_recv().is_err());
+
+        request.prompt = Some("hola".into());
+        assert!(forward(&path, &request));
+        assert!(matches!(rx.recv_blocking().unwrap(), Incoming::Open(r) if r == request));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn persona() -> super::PersonaQuery {
+        super::PersonaQuery {
+            session: super::DotPersona {
+                session_id: "one".into(),
+                session_file: "today_one.jsonl".into(),
+            },
+            typed: true,
+            include_memory: false,
+        }
+    }
+
+    #[test]
+    fn dot_persona_requires_auth_and_only_replies_with_a_boolean() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::time::Duration;
+
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("instance.json");
+        let rx = listen(&path).unwrap();
+        let record = super::record(&path).unwrap();
+        let query = |token: &str, extra: bool| {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", record.port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut message = serde_json::json!({
+                "token": token,
+                "dot_persona": {"session_id": "one", "session_file": "today_one.jsonl"}
+            });
+            if extra {
+                message["dot_persona"]["active"] = true.into();
+            }
+            writeln!(stream, "{message}").unwrap();
+            BufReader::new(stream)
+        };
+        let mut line = String::new();
+        assert_eq!(query("wrong", false).read_line(&mut line).unwrap(), 0);
+        assert_eq!(query(&record.token, true).read_line(&mut line).unwrap(), 0);
+        assert!(rx.is_empty());
+        for active in [true, false] {
+            let mut stream = query(&record.token, false);
+            let Incoming::DotPersona { query, reply } = rx.recv_blocking().unwrap() else {
+                panic!("a persona query must not open or activate a window");
+            };
+            assert_eq!(query.session.session_id, "one");
+            assert_eq!(
+                query.session.session_file,
+                std::path::Path::new("today_one.jsonl")
+            );
+            reply.send(active.into()).unwrap();
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{active}\n"));
+            assert!(rx.is_empty());
+        }
+
+        // A busy window answers late, but in time.
+        let client_path = path.clone();
+        let slow = std::thread::spawn(move || {
+            super::dot_persona_at(&client_path, std::process::id(), persona())
+        });
+        let Incoming::DotPersona { query, reply } = rx.recv_blocking().unwrap() else {
+            panic!("expected persona query from helper");
+        };
+        assert!(query.typed);
+        std::thread::sleep(Duration::from_millis(600));
+        reply.send(false.into()).unwrap();
+        assert_eq!(slow.join().unwrap(), Ok(false.into()));
+
+        // A dropped or late answer must not read as an ordinary conversation.
+        for answer in [Some(true), Some(false), None] {
+            let client_path = path.clone();
+            let client = std::thread::spawn(move || {
+                super::dot_persona_at(&client_path, std::process::id(), persona())
+            });
+            let Incoming::DotPersona { reply, .. } = rx.recv_blocking().unwrap() else {
+                panic!("expected persona query from helper");
+            };
+            if let Some(active) = answer {
+                reply.send(active.into()).unwrap();
+            } else {
+                drop(reply);
+            }
+            assert_eq!(
+                client.join().unwrap(),
+                answer
+                    .map(serde_json::Value::Bool)
+                    .ok_or(super::DotUnavailable::Unanswered)
+            );
+        }
+        let late =
+            std::thread::spawn(move || super::dot_persona_at(&path, std::process::id(), persona()));
+        let Incoming::DotPersona { reply: _held, .. } = rx.recv_blocking().unwrap() else {
+            panic!("expected persona query from helper");
+        };
+        assert_eq!(late.join().unwrap(), Err(super::DotUnavailable::Unanswered));
+    }
+
+    #[test]
+    fn dot_persona_memory_is_only_returned_for_an_explicit_active_prompt() {
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("instance.json");
+        let rx = listen(&path).unwrap();
+        for (include_memory, active, expected) in [
+            (false, true, serde_json::json!(true)),
+            (true, false, serde_json::json!(false)),
+            (
+                true,
+                true,
+                serde_json::json!({"active":true, "memory":"only on weekdays"}),
+            ),
+        ] {
+            let client_path = path.clone();
+            let client = std::thread::spawn(move || {
+                let request = serde_json::from_value(serde_json::json!({
+                    "session_id":"one", "session_file":"today_one.jsonl", "include_memory":include_memory
+                })).unwrap();
+                super::dot_persona_at(&client_path, std::process::id(), request)
+            });
+            let Incoming::DotPersona { query, reply } = rx.recv_blocking().unwrap() else {
+                panic!("not a persona request")
+            };
+            reply
+                .send(query.answer(
+                    active,
+                    false,
+                    || {
+                        assert!(include_memory && active);
+                        Some("only on weekdays".into())
+                    },
+                    Some("only on weekdays"),
+                ))
+                .unwrap();
+            assert_eq!(client.join().unwrap(), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn dot_persona_preserves_dedicated_status_even_without_a_note() {
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("instance.json");
+        let rx = listen(&path).unwrap();
+        for (active, note) in [(true, None), (true, Some("approved")), (false, None)] {
+            let client_path = path.clone();
+            let client = std::thread::spawn(move || {
+                let query = serde_json::from_value(serde_json::json!({
+                    "session_id":"one", "session_file":"today_one.jsonl", "include_memory":true
+                }))
+                .unwrap();
+                super::dot_persona_at(&client_path, std::process::id(), query)
+            });
+            let Incoming::DotPersona { query, reply } = rx.recv_blocking().unwrap() else {
+                panic!("not a persona request")
+            };
+            let mut expected = serde_json::json!({"active":active,"dedicated":true});
+            if let Some(note) = note {
+                expected["memory"] = note.into();
+            }
+            let answer = if active {
+                query.answer(true, true, || Some("approved".into()), note)
+            } else {
+                super::PersonaQuery::context_only()
+            };
+            reply.send(answer).unwrap();
+            assert_eq!(client.join().unwrap(), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn dot_persona_drops_unverified_or_replaced_memory_after_engram_read() {
+        let query: super::PersonaQuery = serde_json::from_value(serde_json::json!({
+            "session_id":"one", "session_file":"today_one.jsonl", "include_memory":true
+        }))
+        .unwrap();
+        for (active, checked, current) in [
+            (true, None, Some("old")),
+            (true, Some("old"), Some("new")),
+            (true, Some("old"), None),
+            (false, Some("old"), Some("old")),
+        ] {
+            assert_eq!(
+                query.answer(active, false, || current.map(String::from), checked),
+                serde_json::json!(active)
+            );
+        }
+    }
+
+    #[test]
+    fn persona_helper_rejects_replaced_instances_and_stale_ports_before_sending_data() {
+        use super::DotUnavailable::OwnerGone;
+        use std::io::Read;
+        use std::time::Duration;
+
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("instance.json");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stale = super::InstanceRecord {
+            port: listener.local_addr().unwrap().port(),
+            token: super::new_token(),
+            pid: u32::MAX,
+        };
+        // Neither a closed app without a record nor one replaced by another.
+        assert_eq!(
+            super::dot_persona_at(&path, stale.pid, persona()),
+            Err(OwnerGone)
+        );
+        std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert_eq!(
+            super::dot_persona_at(&path, std::process::id(), persona()),
+            Err(OwnerGone)
+        );
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            super::dot_persona_at(&path, stale.pid, persona()),
+            Err(OwnerGone)
+        );
+        let (mut stream, _) = listener.accept().unwrap();
+        // Some systems hand the listener's mode on to what it accepts.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+        // The extension tells the two failures apart by this code alone.
+        let gone = format!("const OWNER_GONE = {};", OwnerGone.exit_code());
+        assert!(pi_rpc::remote::relay::DOT_EXTENSION.contains(&gone));
     }
 
     #[test]

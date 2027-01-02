@@ -135,6 +135,7 @@ impl Workspace {
             .pt_2()
             .child(self.sidebar_search(cx))
             .child(self.command_center_entry(Entry::Row, cx))
+            .child(self.dot_sidebar_entry(false, cx))
             .child(
                 div()
                     .relative()

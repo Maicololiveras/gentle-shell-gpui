@@ -684,6 +684,10 @@ impl Machine {
         (machine.state == State::Connected).then_some(machine)
     }
 
+    pub(crate) fn has_current_inventory(&self) -> bool {
+        self.state == State::Connected && self.listed && self.connection.is_some()
+    }
+
     /// How many session lists it sent since this app started.
     pub(crate) fn sessions_listed(&self) -> u64 {
         self.sessions_listed

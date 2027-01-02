@@ -944,11 +944,11 @@ pub(super) mod tests {
         }
     }
 
-    /// S1: the first run shows the welcome screen, over the Command center.
+    /// Onboarding takes precedence over Dot, and the Command center remains available.
     #[gpui::test]
-    fn the_welcome_screen_comes_before_the_command_center(cx: &mut TestAppContext) {
+    fn welcome_reveals_dot_before_opening_the_command_center(cx: &mut TestAppContext) {
         if isolated(
-            "features::workspace::command_center::tests::the_welcome_screen_comes_before_the_command_center",
+            "features::workspace::command_center::tests::welcome_reveals_dot_before_opening_the_command_center",
         ) {
             return;
         }
@@ -962,6 +962,13 @@ pub(super) mod tests {
             assert!(matches!(ws.overlay, Some((Overlay::Welcome(_), _))));
         });
         cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));
+        workspace.read_with(&cx, |ws, cx| {
+            assert!(ws.overlay.is_none());
+            assert!(ws.home.is_none());
+            let session = ws.active_session().expect("Dot opens after onboarding");
+            assert!(ws.is_dot_assistant(&session, cx));
+        });
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.show_command_center(window, cx)));
         workspace.read_with(&cx, |ws, _| {
             assert!(ws.overlay.is_none());
             assert!(ws.home.is_some());

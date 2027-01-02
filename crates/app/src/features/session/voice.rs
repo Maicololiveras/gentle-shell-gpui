@@ -99,6 +99,7 @@ impl SessionView {
     /// more. The tracking detaches and any recognized text stays in the
     /// draft as plain text — never clobbered on a reset.
     pub(super) fn voice_detach(&mut self) {
+        self.dot_dictation = None;
         self.voice_provisional = None;
         self.voice_send_pending = false;
     }

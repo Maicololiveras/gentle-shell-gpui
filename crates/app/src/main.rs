@@ -46,8 +46,15 @@ fn main() {
     let first = std::env::args().nth(1);
     features::diagnostics::crash::install(matches!(
         first.as_deref(),
-        Some("workspace" | "--tab" | "--device" | "--browser" | "--screen")
-            | Some(features::diagnostics::REPORT_FLAG)
+        Some(
+            "workspace"
+                | "--tab"
+                | "--device"
+                | "--browser"
+                | "--screen"
+                | "--dot-persona"
+                | "--dot-action"
+        ) | Some(features::diagnostics::REPORT_FLAG)
     ));
     // What the diagnostics' startup steps count from.
     shared::diagnostics::mark_launch();
@@ -61,9 +68,37 @@ fn main() {
         Some("--tab") => std::process::exit(workspace_cli::run(workspace_commands::parse_tab(
             &args.collect::<Vec<_>>(),
         ))),
+        Some("--themedot") => std::process::exit(features::companion::avatar::cli(args.collect())),
         Some("--device") => std::process::exit(features::devices::cli::run(args.collect())),
         Some("--browser") => std::process::exit(features::browser::cli::run(args.collect())),
+        Some("--dot-action") => {
+            if let Some(pid) = args.next().and_then(|pid| pid.parse().ok())
+                && args.next().is_none()
+            {
+                println!("{}", instance::dot_action(pid));
+            }
+            return;
+        }
         Some("--screen") => std::process::exit(features::screen::cli::run(args.collect())),
+        // The connector guard's helper (`gentle-dot-persona.ts`): one JSON
+        // request on stdin, for the app whose process follows the flag.
+        Some("--dot-persona") => {
+            use std::io::Read as _;
+
+            let asked = args
+                .next()
+                .and_then(|pid| pid.parse().ok())
+                .filter(|_| args.next().is_none())
+                .zip(serde_json::from_reader(std::io::stdin().take(128 * 1024)).ok());
+            let answer = asked.map_or(Err(instance::DotUnavailable::Unanswered), |(pid, query)| {
+                instance::dot_persona(pid, query)
+            });
+            match answer {
+                Ok(active) => println!("{active}"),
+                Err(why) => std::process::exit(why.exit_code()),
+            }
+            return;
+        }
         Some(features::diagnostics::REPORT_FLAG) => std::process::exit(
             features::diagnostics::print_report(args.next().map(Into::into)),
         ),
@@ -182,6 +217,7 @@ fn main() {
         features::genui::install()
             .into_iter()
             .chain(features::browser::install_extension())
+            .chain(features::companion::persona::install_extension())
             .chain(features::screen::install_extension())
             .chain(features::canvas::install_extension())
             .collect(),
