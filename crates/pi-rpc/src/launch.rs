@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::file_cache::Stamp;
+use crate::remote::relay::{current_dot_guard, is_dot_guard};
 
 /// A `Command` for a background child of this GUI app.
 ///
@@ -253,6 +254,7 @@ pub fn resolve_backend_with(cwd: &Path, options: &LaunchOptions) -> Result<Launc
              Install it with `npm i -g gentle-pi`, or set GENTLE_SHELL_BIN to the launcher."
         )
     })?;
+    require_dot_guard(cwd, &options.extensions)?;
     Ok(launch_spec(
         launcher,
         cwd,
@@ -308,6 +310,10 @@ pub fn remote_backend(
     }
     let extensions = EXTENSIONS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for file in extensions {
+        // Desktop MCP policy only recognizes local sessions, never WSL or command backends.
+        if is_dot_guard(&file) {
+            continue;
+        }
         args.push("--extension".to_string());
         args.push(host_file(&file)?);
     }
@@ -319,6 +325,52 @@ pub fn remote_backend(
         launcher: PathBuf::from("gentle-shell"),
         bundled: None,
     })
+}
+
+/// Only the guard keeps the older history of Gentle Dot's own chat from the
+/// model. Refuse to run in that exact folder when its guard can't be loaded.
+pub fn require_dot_guard(cwd: &Path, extensions: &[PathBuf]) -> Result<()> {
+    let Ok(cwd) = cwd.canonicalize() else {
+        return Ok(()); // The launch itself reports a missing folder.
+    };
+    let unprotected = extensions.iter().any(|file| {
+        crate::remote::relay::dot_folder(file)
+            .and_then(|dot| dot.canonicalize().ok())
+            .is_some_and(|dot| dot == cwd)
+            && !current_dot_guard(file)
+    });
+    if unprotected {
+        return Err(anyhow!(
+            "Gentle Dot's protection is missing or outdated. Restart Gentle Shell to restore it."
+        ));
+    }
+    Ok(())
+}
+
+/// Without the desktop guard, disable MCP and handoffs to helpers that can
+/// use their own connectors. Tool-free consultations don't need this guard.
+pub fn disable_unguarded_connectors(args: &mut Vec<String>) {
+    // Pi honors only the last exclusion list. Carry it forward without
+    // changing the launcher's own arguments before --mode.
+    let mut excluded: Vec<_> = args
+        .windows(2)
+        .rfind(|pair| matches!(pair[0].as_str(), "--exclude-tools" | "-xt"))
+        .into_iter()
+        .flat_map(|pair| pair[1].split(','))
+        .collect();
+    for tool in [
+        "subagent_run",
+        "subagent_continue",
+        "subagent_send_message",
+        "subagent_reply",
+        "orchestrator_send_message",
+    ] {
+        if !excluded.contains(&tool) {
+            excluded.push(tool);
+        }
+    }
+    let list = excluded.join(",");
+    args.extend(["--no-mcp".into(), "--exclude-tools".into(), list]);
 }
 
 /// The RPC launch through `launcher`, with `path` as the child's PATH,
@@ -349,6 +401,11 @@ fn launch_spec(
     // The host's Pi extensions (the generative UI tool); the launcher passes
     // `--extension` through to Pi.
     for file in extensions {
+        // A missing or outdated guard must not leave connectors unguarded.
+        if is_dot_guard(file) && !current_dot_guard(file) {
+            disable_unguarded_connectors(&mut args);
+            continue;
+        }
         args.push("--extension".to_string());
         args.push(file.to_string_lossy().into_owned());
     }
@@ -2204,6 +2261,128 @@ fn expand_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod dot_guard_tests {
+    use super::{launch_spec, require_dot_guard};
+    use crate::remote::relay::{DOT_EXTENSION, DOT_GUARD};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// The app lists its connector guard whether or not it could install it:
+    /// an agent never starts with connectors and no guard.
+    #[test]
+    fn a_launch_without_a_current_guard_has_no_connectors() {
+        // Exercise launcher arguments without changing other tests' environment.
+        const CHILD: &str = "PI_RPC_GUARD_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "launch::dot_guard_tests::a_launch_without_a_current_guard_has_no_connectors",
+                ])
+                .env(CHILD, "1")
+                .env("GENTLE_SHELL_ARGS", "-xt read,write")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pi-rpc-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("extensions")).unwrap();
+        let guard = dir.join("extensions").join(DOT_GUARD);
+        let dot = dir.join("dot-workspace");
+        let current = DOT_EXTENSION
+            .replace("__GENTLE_PID__", "123")
+            .replace("__GENTLE_DOT__", &serde_json::to_string(&dot).unwrap())
+            .replace(
+                "__GENTLE_APP__",
+                &serde_json::to_string(&dir.join("desktop")).unwrap(),
+            );
+        let launch = |extensions: &[PathBuf]| {
+            let args = launch_spec(
+                dir.join("gentle-shell"),
+                &dir,
+                OsString::new(),
+                None,
+                extensions,
+            )
+            .args;
+            let loaded: Vec<_> = args
+                .windows(2)
+                .filter(|pair| pair[0] == "--extension")
+                .map(|pair| PathBuf::from(&pair[1]))
+                .collect();
+            let disabled = args.iter().any(|arg| arg == "--no-mcp");
+            // Pi uses only the last exclusion list, not the union of flags.
+            let excluded = args
+                .windows(2)
+                .rfind(|pair| matches!(pair[0].as_str(), "--exclude-tools" | "-xt"))
+                .unwrap()[1]
+                .split(',')
+                .collect::<std::collections::BTreeSet<_>>();
+            let mut expected = std::collections::BTreeSet::from(["read", "write"]);
+            if disabled {
+                expected.extend([
+                    "subagent_run",
+                    "subagent_continue",
+                    "subagent_send_message",
+                    "subagent_reply",
+                    "orchestrator_send_message",
+                ]);
+            }
+            assert_eq!(excluded, expected);
+            (loaded, disabled)
+        };
+        let other = dir.join("gentle-ui.ts");
+        let listed = [other.clone(), guard.clone()];
+        // Dot's own chat never starts unprotected. Other folders do, even one
+        // with the same name, and a link to Dot's folder is still Dot's folder.
+        let namesake = dir.join("project").join("dot-workspace");
+        std::fs::create_dir_all(&dot).unwrap();
+        std::fs::create_dir_all(&namesake).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dot, dir.join("link")).unwrap();
+        let refused = |guarded| {
+            for folder in [&dir, &namesake] {
+                assert!(require_dot_guard(folder, &listed).is_ok());
+            }
+            assert_eq!(require_dot_guard(&dot, &listed).is_ok(), guarded);
+            #[cfg(unix)]
+            assert_eq!(
+                require_dot_guard(&dir.join("link"), &listed).is_ok(),
+                guarded
+            );
+        };
+        refused(false);
+        assert_eq!(launch(&listed), (vec![other.clone()], true), "missing");
+        for outdated in [
+            DOT_EXTENSION.to_owned(),
+            format!("{current}\n// changed"),
+            current.replace("OWNER = 123", "OWNER = 0"),
+        ] {
+            std::fs::write(&guard, outdated).unwrap();
+            refused(false);
+            assert_eq!(launch(&listed), (vec![other.clone()], true));
+        }
+        std::fs::write(&guard, current).unwrap();
+        refused(true);
+        assert_eq!(launch(&listed), (listed.to_vec(), false));
+        // Relative to whatever folder the agent works in: never a guard.
+        assert_eq!(launch(&[DOT_GUARD.into()]), (Vec::new(), true));
+        // A launch that isn't a desktop's lists none and keeps its own.
+        let alone = [other];
+        assert_eq!(launch(&alone), (alone.to_vec(), false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_app_recognizes_the_guards_restart_notice() {
+        let notice = serde_json::to_string(crate::remote::relay::DOT_RESTART).unwrap();
+        assert!(DOT_EXTENSION.contains(&notice));
+    }
 }
 
 #[cfg(all(test, unix))]

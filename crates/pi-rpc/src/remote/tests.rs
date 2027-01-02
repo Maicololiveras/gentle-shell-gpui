@@ -1537,6 +1537,7 @@ mod remote_session {
         tab.attach(Arc::new(client));
         assert_eq!(next(&served), relay::paged_attach("s"));
         snapshot(&tab);
+        let previous = tab.ready_attachment().unwrap();
         let mut old = std::pin::pin!(tab.request(json!({"type":"get_state"})));
         let old_id = next(&served)["id"].as_str().unwrap().to_string();
         assert!(poll(old.as_mut()).is_pending());
@@ -1550,7 +1551,9 @@ mod remote_session {
         };
         assert_eq!(next(&peer), relay::paged_attach("s"));
         assert!(matches!(poll(old.as_mut()), Poll::Ready(Err(_))));
+        assert_eq!(tab.ready_attachment(), None);
         snapshot(&tab);
+        assert_ne!(tab.ready_attachment().unwrap(), previous);
         let mut fresh = std::pin::pin!(tab.request(json!({"type":"get_state"})));
         let id = next(&peer)["id"].as_str().unwrap().to_string();
         let reply = |id: &str| relay::response("s", id, json!({"success":true}));
