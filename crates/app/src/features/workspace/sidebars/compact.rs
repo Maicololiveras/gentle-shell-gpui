@@ -411,6 +411,7 @@ impl Workspace {
             .when(can_expand, |d| {
                 d.child(self.sidebar_compact_button(true, cx).test_support())
             })
+            .children(self.coordinator_entry(Entry::Tile { width: TILE_WIDTH }, cx))
             .child(self.command_center_entry(Entry::Tile { width: TILE_WIDTH }, cx))
             .child(list)
             .child(Self::new_workspace_button(

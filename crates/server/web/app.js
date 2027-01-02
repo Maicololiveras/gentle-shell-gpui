@@ -2610,8 +2610,23 @@ export function center(was) {
   const scroll = h('div', { class: 'scroll session-scroll' },
     h('h1', { class: 'center-title', tabindex: '-1' }, ui('center_title')),
     h('div', { class: 'box center-box-input' }, thumbs, input, h('div', { class: 'ft' }, to, pasteImage, submit)), note, panel, forYou, failed, finding, boxes, air.el);
+  // The host's coordinator, which starts when it isn't there.
+  const gentle = h('button', { class: 'btn small', type: 'button', 'aria-label': ui('center_talk_to_gentle'), onclick: async () => {
+    if (gentle.disabled) return;
+    gentle.disabled = true;
+    say(ui('center_starting_gentle'));
+    try {
+      const { session } = await request('api/coordinator', {});
+      say('');
+      if (!left) location.hash = sessionHref(hostMachine().id, session);
+    } catch (error) {
+      say(error.message, true);
+    } finally {
+      gentle.disabled = false;
+    }
+  } }, icon('agents'), 'Gentle');
   const main = h('main', { class: 'session-page' },
-    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell')), scroll, last, sections.nav);
+    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell'), gentle), scroll, last, sections.nav);
   screen.replaceChildren(main);
 
   const keyOf = (target) => (target ? key(target.machine, target.session) + (target.agent ? `\n${target.agent}` : '') : '');

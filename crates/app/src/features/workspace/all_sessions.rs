@@ -31,7 +31,8 @@ enum Found<'a> {
     Built {
         id: PaneId,
         agent: Entity<SessionView>,
-        space: &'a Space,
+        /// None for the coordinator, which no tab has.
+        space: Option<&'a Space>,
     },
     Saved {
         tab: usize,
@@ -49,19 +50,23 @@ impl Found<'_> {
     /// Whether it is this computer's coordinator.
     fn is_coordinator(&self, cx: &App) -> bool {
         match self {
-            Self::Built { agent, .. } => {
-                let agent = agent.read(cx);
-                let at = agent.remote_session();
-                at.is_some_and(|at| {
-                    at.session == COORDINATOR && remote::is_this_computer(&at.machine, cx)
-                })
-            }
+            Self::Built { agent, .. } => follows_coordinator(agent.read(cx), cx),
             Self::Saved { .. } => false,
             Self::Detached { machine, info } => {
                 info.id == COORDINATOR && machine.is_this_computer()
             }
         }
     }
+}
+
+/// Whether `session` of `machine` is this computer's coordinator.
+pub(super) fn is_coordinator(machine: &str, session: &str, cx: &App) -> bool {
+    session == COORDINATOR && remote::is_this_computer(machine, cx)
+}
+
+pub(super) fn follows_coordinator(agent: &SessionView, cx: &App) -> bool {
+    let at = agent.remote_session();
+    at.is_some_and(|at| is_coordinator(&at.machine, &at.session, cx))
 }
 
 impl Workspace {
@@ -151,31 +156,34 @@ impl Workspace {
             }
             found.push(session);
         };
+        let built = |id: PaneId, space: Option<&'a Space>| {
+            let agent = self.pane_agent(id, cx)?;
+            let session = agent.read(cx);
+            // Closed on its machine: only its tab is left.
+            if session
+                .remote_session()
+                .is_some_and(|at| closed_there(at, cx))
+            {
+                return None;
+            }
+            let served = session.served().map(|id| (THIS_MACHINE, id));
+            let at = session.remote_session();
+            let follows = at.map(|at| match at.machine.as_str() {
+                machine if ours(machine) => (THIS_MACHINE, at.session.as_str()),
+                machine => (machine, at.session.as_str()),
+            });
+            let at = served.or(follows);
+            let at = at.map(|(machine, id)| (machine.to_owned(), id.to_owned()));
+            Some((at, Found::Built { id, agent, space }))
+        };
         for space in &self.spaces {
             for tab in &space.tabs {
                 match &tab.state {
                     TabState::Built { tree, .. } => {
                         for id in tree.leaves() {
-                            let Some(agent) = self.pane_agent(id, cx) else {
-                                continue;
-                            };
-                            let session = agent.read(cx);
-                            // Closed on its machine: only its tab is left.
-                            if session
-                                .remote_session()
-                                .is_some_and(|at| closed_there(at, cx))
-                            {
-                                continue;
+                            if let Some((at, session)) = built(id, Some(space)) {
+                                add(at, session);
                             }
-                            let served = session.served().map(|id| (THIS_MACHINE, id));
-                            let at = session.remote_session();
-                            let follows = at.map(|at| match at.machine.as_str() {
-                                machine if ours(machine) => (THIS_MACHINE, at.session.as_str()),
-                                machine => (machine, at.session.as_str()),
-                            });
-                            let at = served.or(follows);
-                            let at = at.map(|(machine, id)| (machine.to_owned(), id.to_owned()));
-                            add(at, Found::Built { id, agent, space });
                         }
                     }
                     TabState::Unbuilt(saved) => {
@@ -196,6 +204,10 @@ impl Workspace {
                     }
                 }
             }
+        }
+        let coordinator = self.coordinator_pane(cx);
+        if let Some((at, session)) = coordinator.and_then(|id| built(id, None)) {
+            add(at, session);
         }
         // This computer's own sessions wait for its server to be back.
         let here = remote::this_computer(cx)
@@ -288,7 +300,7 @@ impl Workspace {
         &self,
         id: PaneId,
         agent: &Entity<SessionView>,
-        space: &Space,
+        space: Option<&Space>,
         cx: &App,
     ) -> Option<SessionEntry<SessionKey>> {
         let pane = self.panes.get(&id)?;
@@ -341,7 +353,8 @@ impl Workspace {
                         let info = machine?.sessions.iter().find(|s| s.id == at.session)?;
                         self.workspace_holding(info.cwd.as_deref())
                     });
-                    space_site(listed.map_or(space, |index| &self.spaces[index]))
+                    let space = listed.map(|index| &self.spaces[index]).or(space);
+                    space.map_or_else(|| other_folders(cx), space_site)
                 }
             },
             state: if unreached && far.is_some() && listed_works != Some(true) {

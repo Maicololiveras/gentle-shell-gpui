@@ -157,7 +157,12 @@ impl Workspace {
     fn can_undo(&self, key: &SessionKey, cx: &App) -> bool {
         let listed = self.session_at(key, cx);
         let listed = listed.and_then(|(machine, id)| session_ref(&machine, &id, cx));
-        let goes = self.spaces.is_empty() && matches!(key, SessionKey::Detached { .. });
+        let in_no_tab = match key {
+            SessionKey::Detached { .. } => true,
+            SessionKey::Pane(pane) => self.coordinator_pane(cx) == Some(*pane),
+            SessionKey::Saved { .. } => false,
+        };
+        let goes = self.spaces.is_empty() && in_no_tab;
         !goes && listed.is_none_or(|at| remote::offers_close_undo(&at.machine, cx))
     }
 
@@ -243,12 +248,22 @@ impl Workspace {
         }
         let undone = |this: &Self| this.closed.last().map(|closed| closed.undone.clone());
         let before = undone(self);
+        let own = match key {
+            SessionKey::Pane(pane) => self.coordinator_pane(cx).filter(|own| own == pane),
+            _ => None,
+        };
+        if let Some(pane) = own {
+            if let Some(agent) = self.pane_agent(pane, cx) {
+                agent.update(cx, |agent, _| agent.leave_running());
+            }
+            self.drop_pane(pane, cx);
+        }
         let find = |holds: &dyn Fn(&Tab) -> bool| {
             let mut spaces = self.spaces.iter().enumerate();
             spaces.find_map(|(space, found)| Some((space, found.tabs.iter().position(holds)?)))
         };
         match key {
-            SessionKey::Pane(pane) => {
+            SessionKey::Pane(pane) if own.is_none() => {
                 let Some((space, index)) = find(&|tab| tab.state.contains(pane)) else {
                     return;
                 };
@@ -272,7 +287,8 @@ impl Workspace {
                     self.tab_closed(space, index, window, cx);
                 }
             }
-            SessionKey::Detached { .. } => {
+            // The coordinator's pane is in no tab.
+            SessionKey::Pane(_) | SessionKey::Detached { .. } => {
                 if let Some((space, slot)) = back {
                     let tab = self.alloc_id();
                     let index = self.spaces[space].tabs.len();

@@ -385,7 +385,8 @@ impl Render for Workspace {
         // Native web views hide under a screen or a dialog opened over them,
         // and would swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
-        if !at_home || self.selected_machine.is_some() {
+        let center_shown = at_home && !self.coordinator_shown();
+        if !center_shown || self.selected_machine.is_some() {
             // Left open, it went with the Command center.
             for menu in [TARGET_MENU, NEW_MENU, PROFILE_MENU] {
                 popover_open(menu, false, window, cx);
@@ -402,11 +403,14 @@ impl Render for Workspace {
         // so its count is already right this frame.
         if !away
             && maximized.is_none()
-            && let Some(id) = self.focused_pane()
+            && let Some(id) = match self.coordinator_shown() {
+                true => self.coordinator_pane(cx),
+                false => self.focused_pane(),
+            }
         {
             self.read_notices_of(id, cx);
         }
-        if !at_home && let Some((view, _)) = &self.command_center {
+        if !center_shown && let Some((view, _)) = &self.command_center {
             view.update(cx, |view, cx| view.hidden(cx));
         }
         crate::features::session::command_center::command_center_shows(
@@ -609,6 +613,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::behind_screen(
                 |this, _: &ShowCommandCenter, window, cx| this.toggle_command_center(window, cx),
             )))
+            .on_action(cx.listener(Self::behind_screen(
+                |this, _: &ShowCoordinator, window, cx| this.toggle_coordinator(window, cx),
+            )))
             .on_action(cx.listener(Self::on_open_providers))
             .on_action(cx.listener(Self::on_open_sessions))
             .on_action(cx.listener(Self::on_open_palette))
@@ -723,13 +730,12 @@ impl Render for Workspace {
                                         }),
                                     )
                                     .when(horizontal_tabs, |row| {
-                                        row.child(self.command_center_entry(
-                                            command_center::Entry::Title {
-                                                named: window_px_at_100
-                                                    >= command_center::TITLE_NAME_MIN_WIDTH,
-                                            },
-                                            cx,
-                                        ))
+                                        let entry = command_center::Entry::Title {
+                                            named: window_px_at_100
+                                                >= command_center::TITLE_NAME_MIN_WIDTH,
+                                        };
+                                        row.children(self.coordinator_entry(entry, cx))
+                                            .child(self.command_center_entry(entry, cx))
                                     })
                                     .when(vertical_tabs, |row| {
                                         row.child(self.tabs_sidebar_button(cx))

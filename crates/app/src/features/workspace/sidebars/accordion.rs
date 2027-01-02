@@ -145,6 +145,7 @@ impl Workspace {
             .size_full()
             .pt_2()
             .child(self.sidebar_search(cx))
+            .children(self.coordinator_entry(Entry::Row, cx))
             .child(self.command_center_entry(Entry::Row, cx))
             .child(
                 div()

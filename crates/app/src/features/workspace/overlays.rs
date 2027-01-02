@@ -362,6 +362,7 @@ impl Workspace {
             PaletteAction::ToggleSidebar => self.request_sidebar(window, cx),
             PaletteAction::BrowseTabs => self.on_browse_tabs(&BrowseTabs, window, cx),
             PaletteAction::CommandCenter => self.show_command_center(window, cx),
+            PaletteAction::Coordinator => self.show_coordinator(window, cx),
             PaletteAction::ToggleCompactSidebar => self.toggle_sidebar_compact(cx),
             PaletteAction::ToggleTabsSidebar => self.toggle_tabs_sidebar(window, cx),
             PaletteAction::OpenFiles => self.select_right_tool(LayoutTool::Files, window, cx),

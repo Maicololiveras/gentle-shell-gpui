@@ -47,6 +47,8 @@
 //!   besides Gentle Shell (`claude`, `antigravity`); 501 when its server is
 //!   too old to run them.
 //! - `POST /api/open` `{machine,cwd}`: `{session}`, on `agent` when given.
+//! - `POST /api/coordinator` `{}`: `{session}`, this machine's coordinator,
+//!   started unless it is there.
 //! - `POST /api/restart` `{machine,session}`: start that idle session's agent
 //!   again, with its conversation, folder and launch settings; `{ok:true}`,
 //!   or `{error}`.
@@ -1049,6 +1051,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
         ("GET", "/api/themes") => Ok(crate::theme::presets()),
         ("GET", "/api/agents") => agents(hub, &request),
         ("POST", "/api/open") => open(hub, &request),
+        ("POST", "/api/coordinator") => coordinator(hub),
         ("POST", "/api/desktop") => desktop(hub, &request),
         ("POST", "/api/approve") => approve(hub, &request),
         ("GET", "/api/push") => push_state(auth, &request),
@@ -1072,7 +1075,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             | "/api/agents",
         )
         | (_, "/api/command" | "/api/answer" | "/api/open" | "/api/desktop")
-        | (_, "/api/session-details")
+        | (_, "/api/session-details" | "/api/coordinator")
         | (_, "/api/approve" | "/api/push" | "/api/close" | "/api/restart")
         | (_, "/api/workspaces" | "/api/workspaces/rename" | "/api/workspaces/create") => {
             Err((405, "that method is not served there".into()))
@@ -1565,6 +1568,13 @@ fn agents(hub: &Hub, request: &Request) -> Answer {
             let agents: Vec<_> = agents.iter().map(|agent| agent.as_str()).collect();
             Ok(json!({"agents": agents}))
         }
+        Err(failure) => failed(failure),
+    }
+}
+
+fn coordinator(hub: &Hub) -> Answer {
+    match hub.coordinator() {
+        Ok(session) => Ok(json!({"session": session})),
         Err(failure) => failed(failure),
     }
 }

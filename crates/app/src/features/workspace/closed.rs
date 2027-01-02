@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 
+use super::all_sessions::is_coordinator;
 use super::*;
 use crate::shared::language;
 
@@ -239,6 +240,17 @@ impl Workspace {
         };
         // Its notice (if still up) would now point at the close before it.
         window.remove_notification::<Closed>(cx);
+        if let PaneTree::Leaf(Slot::Remote(at)) = &closed.layout
+            && is_coordinator(&at.machine, &at.session, cx)
+        {
+            closed.undone.set(true);
+            // Its server may still wait to close it, and not list it.
+            if self.coordinator_pane(cx).is_none() {
+                self.coordinator_follows(at.clone(), window, cx);
+            }
+            self.show_coordinator(window, cx);
+            return;
+        }
         let space = closed.space;
         let Some(target) = self.spaces.get(space) else {
             return;
@@ -534,6 +546,7 @@ mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     home: None,
+                    coordinator: Default::default(),
                     welcomed: Default::default(),
                     default_model_read: None,
                     checking_setup: false,

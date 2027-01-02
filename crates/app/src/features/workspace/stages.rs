@@ -1795,6 +1795,7 @@ mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     home: None,
+                    coordinator: Default::default(),
                     welcomed: Default::default(),
                     default_model_read: None,
                     checking_setup: false,

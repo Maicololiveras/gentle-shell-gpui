@@ -47,23 +47,19 @@ impl Home {
     }
 }
 
-/// The first message starts it, in no workspace of its own; the next one goes
-/// to the same. Its tab only follows it: it isn't saved, and closing it ends
-/// nothing.
+/// The first message starts it, in no tab nor workspace; the next one goes to
+/// the same.
 #[gpui::test]
 fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     let (mut home, _served, end) = Home::with_coordinator(cx);
-    let (tabs, spaces) = (
-        home.tabs(),
-        home.workspace.read_with(&home.cx, |ws, _| ws.spaces.len()),
-    );
+    let tabs = home.tabs();
     assert_eq!(home.talks_to(), "Gentle");
     home.types("close what is done");
     home.keys("enter");
     let asked = home.asked_all(&end, "coordinator", 1);
     assert_eq!(asked.len(), 1, "{asked:?}");
     home.coordinator_answers(&end, &asked[0]);
-    assert_eq!((home.tabs(), home.message()), (tabs + 1, String::new()));
+    assert_eq!((home.tabs(), home.message()), (tabs, String::new()));
     assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], COORDINATOR);
     let snapshot = relay::snapshot(
         COORDINATOR,
@@ -80,21 +76,71 @@ fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     let asked = home.asked_all(&end, "coordinator", 1);
     home.coordinator_answers(&end, &asked[0]);
     home.coordinator_gets(&end, "and open another");
-    assert_eq!(home.tabs(), tabs + 1, "the same tab");
-
-    act(&home.workspace, &mut home.cx, |ws, window, cx| {
-        assert_eq!(ws.spaces.len(), spaces);
-        let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
-        ws.close_pane(pane.unwrap(), window, cx);
-        // Back, and closed again, it is still only followed.
-        ws.reopen_closed(window, cx);
-        let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
-        ws.close_pane(pane.unwrap(), window, cx);
-    });
-    assert!(home.asked_all(&end, "close", 0).is_empty(), "it goes on");
+    assert_eq!(home.tabs(), tabs);
 }
 
-/// Once it stopped by itself its tab stopped too: what is written next starts
+/// It has its own place: opened, the tab stays behind it, its server is asked
+/// for it once, and the way back is the same key. From the Command center its
+/// session opens there too.
+#[gpui::test]
+fn it_shows_in_a_place_of_its_own(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    let tabs = home.tabs();
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.activate(0, window, cx)
+    });
+    home.redraw();
+    home.click("coordinator-entry");
+    home.redraw();
+    assert!(home.cx.debug_bounds("command-center-message").is_none());
+    let asked = home.asked_all(&end, "coordinator", 1);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
+    it.title = "Gentle".into();
+    end.send(&relay::sessions(&[it])).unwrap();
+    let id = asked[0]["id"].as_str().unwrap();
+    end.send(&relay::opened(id, COORDINATOR)).unwrap();
+    assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], COORDINATOR);
+    home.redraw();
+    assert!(home.cx.debug_bounds("coordinator-screen").is_some());
+    assert_eq!(home.tabs(), tabs);
+
+    home.keys("cmd-shift-j");
+    home.redraw();
+    assert!(home.cx.debug_bounds("coordinator-screen").is_none());
+    let back = |ws: &Workspace, _: &gpui_kit::App| (ws.tab().is_some(), ws.space().unwrap().active);
+    assert_eq!(home.workspace.read_with(&home.cx, back), (true, 0));
+
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.show_command_center(window, cx);
+        let (sessions, _) = ws.all_sessions(cx);
+        let mut its = sessions.into_iter().filter(|it| it.title == "Gentle");
+        let its = (its.next().unwrap().key, its.next().is_none());
+        assert!(its.1, "listed once");
+        ws.open_by_key(&its.0, window, cx);
+    });
+    home.redraw();
+    assert!(home.cx.debug_bounds("coordinator-screen").is_some());
+    assert_eq!(home.tabs(), tabs);
+    assert!(home.asked_all(&end, "coordinator", 0).is_empty());
+}
+
+/// Its server can't start it: its place says why, and asks again.
+#[gpui::test]
+fn its_place_says_why_it_is_not_there(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    home.click("coordinator-entry");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    end.send(&relay::error(&asked[0], "no Pi here")).unwrap();
+    home.until("refused", |home| {
+        home.redraw();
+        home.cx.debug_bounds("coordinator-again").is_some()
+    });
+    home.click("coordinator-again");
+    assert_eq!(home.asked_all(&end, "coordinator", 1).len(), 1);
+}
+
+/// Once it stopped by itself, what is written next starts
 /// it again, and gets there.
 #[gpui::test]
 fn one_that_stopped_gets_the_next_message(cx: &mut TestAppContext) {
@@ -117,7 +163,7 @@ fn one_that_stopped_gets_the_next_message(cx: &mut TestAppContext) {
     home.asked_all(&end, "attach", 1);
     let refused = relay::error(&relay::attach(COORDINATOR), "the agent stopped");
     end.send(&refused).unwrap();
-    home.until("its tab stopped", |home| {
+    home.until("it stopped", |home| {
         home.workspace.read_with(&home.cx, |ws, cx| {
             let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
             let agent = ws.pane_agent(pane.unwrap(), cx).unwrap();

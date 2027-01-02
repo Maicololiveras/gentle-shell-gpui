@@ -2,6 +2,8 @@
 
 use pi_rpc::remote::relay::COORDINATOR;
 
+use super::all_sessions::is_coordinator;
+
 use super::*;
 
 impl Workspace {
@@ -101,6 +103,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if is_coordinator(&at.machine, &at.session, cx) {
+            self.close_overlay(window, cx);
+            self.show_coordinator(window, cx);
+            return;
+        }
         // A session already followed by a tab shows that tab: a second one
         // would be refused by its machine.
         if let Some(pane) = self.remote_session_pane(&at.machine, &at.session, cx) {
@@ -147,9 +154,9 @@ impl Workspace {
     }
 
     /// A pane that follows session `at`, or, `served` by this computer's
-    /// server, is on its agent. The coordinator is only followed: closing its
-    /// tab doesn't end it, and its tab is never the one that starts it.
-    fn relay_pane(
+    /// server, is on its agent. The coordinator is only followed: its pane is
+    /// never the one that starts it.
+    pub(super) fn relay_pane(
         &mut self,
         at: crate::features::remote::SessionRef,
         cwd: Option<String>,
@@ -173,13 +180,17 @@ impl Workspace {
 
     /// Give session `at`, which no tab has, one that waits behind what is
     /// shown: in the workspace that holds its folder, else in the shown one.
-    /// False with no workspace.
+    /// False with no workspace. The coordinator needs none, nor a tab.
     pub(super) fn open_relay_session_behind(
         &mut self,
         at: crate::features::remote::SessionRef,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if is_coordinator(&at.machine, &at.session, cx) {
+            self.coordinator_follows(at, window, cx);
+            return true;
+        }
         if self.spaces.is_empty() {
             return false;
         }
@@ -316,6 +327,7 @@ impl Workspace {
     ) {
         if self.home.is_some()
             && self.selected_machine.is_none()
+            && !self.coordinator_shown()
             && let Some((view, _)) = &self.command_center
         {
             view.update(cx, |view, cx| view.focus_message(window, cx));
@@ -325,7 +337,11 @@ impl Workspace {
         self.focus_active(window, cx);
         // An agent hands the keyboard to a waiting question; this asks for
         // its composer, the pane's own handle.
-        if let Some(pane) = self.focused_pane().and_then(|id| self.panes.get(&id))
+        let shown = match self.coordinator_shown() {
+            true => self.coordinator_pane(cx),
+            false => self.focused_pane(),
+        };
+        if let Some(pane) = shown.and_then(|id| self.panes.get(&id))
             && let Some(session) = &pane.session
             && session.read(cx).keyboard_target(cx).is_focused(window)
         {

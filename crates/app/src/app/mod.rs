@@ -724,6 +724,7 @@ crate::app::shortcuts::define_shortcuts! {
     // Focus chords. Off macOS never bind plain ctrl-letter globally:
     // ctrl-l is the terminal's clear screen.
     ("Navigation", "Command center", command("cmd-shift-h", "ctrl-shift-h"), workspace::ShowCommandCenter, None),
+    ("Navigation", "Gentle", command("cmd-shift-j", "ctrl-shift-j"), workspace::ShowCoordinator, None),
     ("Navigation", "Focus composer", command("cmd-l", "ctrl-shift-l"), FocusComposer, None),
     ("Navigation", "Focus Files", command("cmd-shift-b", "ctrl-shift-b"), FocusFiles, None),
     ("Navigation", "Focus Changes", command("cmd-shift-g", "ctrl-shift-g"), FocusChanges, None),

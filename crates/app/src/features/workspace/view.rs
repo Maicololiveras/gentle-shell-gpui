@@ -136,6 +136,9 @@ impl Workspace {
         if !window.is_window_active() || self.overlay.is_some() {
             return None;
         }
+        if self.coordinator_shown() {
+            return self.coordinator_pane(cx);
+        }
         if self.home.is_some() {
             let (view, _) = self.command_center.as_ref()?;
             return match view.read(cx).reading(window, cx)? {
@@ -1237,6 +1240,9 @@ impl Workspace {
     }
 
     pub(super) fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.coordinator_shown() {
+            return self.render_coordinator(cx);
+        }
         if self.home.is_some() {
             return self.render_command_center(cx);
         }
@@ -1467,6 +1473,7 @@ pub(super) mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     home: None,
+                    coordinator: Default::default(),
                     welcomed: Default::default(),
                     default_model_read: None,
                     checking_setup: false,
@@ -4460,6 +4467,7 @@ done"#;
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
                         home: None,
+                        coordinator: Default::default(),
                         welcomed: Default::default(),
                         default_model_read: None,
                         checking_setup: false,

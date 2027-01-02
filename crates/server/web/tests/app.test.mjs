@@ -3206,6 +3206,25 @@ test('Command center: searches folders and titles of every session, the quiet on
   assert.equal(sources.at(-1).url, 'api/session?machine=ssh%3A%2F%2Fvps&session=gone%20%2F%3F');
 });
 
+test('Command center: the Gentle button starts the host’s coordinator and opens its conversation, or says why not', async (t) => {
+  const asked = [];
+  let refuses = true;
+  const { root, sources } = await phoneViews(t, 'en-x-gentle', (path, options) => {
+    if (path === 'api/workspaces') return answer({ workspaces: [] });
+    asked.push([path, options.method]);
+    return answer(refuses ? { error: 'no Pi here' } : { session: 'coordinator' });
+  });
+  sources[0].fire('machines', [studio([])]);
+  const button = () => byTag(ofClass(root, 'topbar')[0], 'BUTTON')[0];
+  await button().click();
+  assert.match(textOf(ofClass(root, 'center-note')[0]), /no Pi here/);
+  assert.equal(location.hash, '');
+  refuses = false;
+  await button().click();
+  assert.equal(location.hash, '#/s/m/coordinator');
+  assert.deepEqual(asked, [['api/coordinator', 'POST'], ['api/coordinator', 'POST']]);
+});
+
 test('phone views: old addresses of the Command center and the Command center open the Command center', async (t) => {
   const { root, sources, go } = await phoneViews(t, 'en-x-old-addresses');
   sources[0].fire('machines', sessionMachines());

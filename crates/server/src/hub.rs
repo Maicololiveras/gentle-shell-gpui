@@ -874,11 +874,13 @@ impl Hub {
         if let Some(agent) = agent {
             message = wire::with_agent(message, agent);
         }
-        let reply = link.ask(&id, &message)?;
-        match reply["type"].as_str() {
-            Some("opened") => Ok(reply["session"].as_str().unwrap_or_default().to_string()),
-            _ => Err(refusal(&reply)),
-        }
+        opened(&link.ask(&id, &message)?)
+    }
+
+    /// Start this machine's coordinator unless it is there: its session's id.
+    pub fn coordinator(&self) -> Result<String, Failure> {
+        let id = self.next("coordinator");
+        opened(&self.link(THIS)?.ask(&id, &wire::coordinator(&id))?)
     }
 
     /// `machine`'s folder `path` (empty: the home), as its server's `folder`.
@@ -1417,6 +1419,14 @@ fn busy() -> Failure {
     Failure::Refused(
         "that session is working or waiting for an answer; try again once it finishes".into(),
     )
+}
+
+/// The session an `opened` names, or the refusal it is.
+fn opened(reply: &Value) -> Result<String, Failure> {
+    match reply["type"].as_str() {
+        Some("opened") => Ok(reply["session"].as_str().unwrap_or_default().to_string()),
+        _ => Err(refusal(reply)),
+    }
 }
 
 /// The refusal in `reply`, an `error`.

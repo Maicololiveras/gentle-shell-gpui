@@ -469,3 +469,21 @@ fn it_keeps_its_tools_when_the_state_moves_behind_a_link() {
         "{args}"
     );
 }
+
+#[test]
+fn the_phone_opens_it_with_a_button() {
+    let scratch = Scratch::new("coordinator-phone");
+    let (client, port, prefix) = phone_host(&scratch, &[], |_| ());
+    let port = (port, prefix.as_str());
+    let mut events = Events::open(port, "/api/events");
+    while events.next_of("machines")[0]["status"] != "connected" {}
+    for _ in 0..2 {
+        assert_eq!(
+            http(port, "POST", "/api/coordinator", None, Some(&json!({}))),
+            (200, json!({"session": COORDINATOR}))
+        );
+    }
+    client.send(&json!({"type": "list"})).unwrap();
+    let sessions = next(&client, "sessions")["sessions"].clone();
+    assert_eq!(sessions.as_array().unwrap().len(), 1, "{sessions}");
+}

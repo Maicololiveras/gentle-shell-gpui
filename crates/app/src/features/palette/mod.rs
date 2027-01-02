@@ -98,6 +98,7 @@ pub enum PaletteAction {
     BrowseTabs,
     /// Go back to the Command center.
     CommandCenter,
+    Coordinator,
     OpenFiles,
     OpenGit,
     SetLayoutPreset(LayoutPreset),

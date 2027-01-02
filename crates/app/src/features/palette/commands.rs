@@ -537,6 +537,18 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
         ),
         PaletteAction::CommandCenter,
     ));
+    if crate::features::remote::has_coordinator(cx) {
+        rows.push(row(
+            IconName::Sparkles,
+            t("command_center.coordinator"),
+            keyed(
+                t("palette.commands.coordinator_why"),
+                &ws::ShowCoordinator,
+                None,
+            ),
+            PaletteAction::Coordinator,
+        ));
+    }
     if tab_layout == TabLayout::Vertical {
         rows.push(row(
             IconName::PanelLeft,
