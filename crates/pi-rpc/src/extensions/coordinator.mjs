@@ -83,6 +83,8 @@ export default function coordinator(pi) {
       name: `session_${tool}`,
       label: `session_${tool}`,
       description,
+      // Not from a script: its conversation keeps only the calls of the model.
+      exposure: 'model-only',
       parameters: { type: 'object', properties, required: Object.keys(properties) },
       async execute(_id, params, signal, _onUpdate, context) {
         const answer = await context.ui.input(CALL, JSON.stringify({ tool, params }), { signal });

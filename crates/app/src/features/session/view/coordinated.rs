@@ -65,7 +65,9 @@ impl SessionView {
             return div().into_any_element();
         };
         let failed = *status == ToolStatus::Failed;
-        let answer: Value = serde_json::from_str(output).unwrap_or_default();
+        // A note of Gentle Shell may come after it.
+        let mut answers = serde_json::Deserializer::from_str(output).into_iter::<Value>();
+        let answer = answers.next().and_then(Result::ok).unwrap_or_default();
         let (icon, title, words) = says(name, args, &answer);
         let id = args["session"].as_str().or(answer["session"].as_str());
         let listed = id.and_then(|id| {

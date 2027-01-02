@@ -1123,8 +1123,11 @@ test('the real engine and Gentle Shell go on with one file in turn', { ...real, 
 /** The coordinator, whose model writes its notes when asked, or doesn't. */
 const coordinator = (t, writes) => shell(t, {
   extension: false,
-  more: ['coordinator.mjs'],
-  before: ({ dir }) => { copyFileSync(new URL('./coordinator.mjs', import.meta.url), join(dir, 'coordinator.mjs')); },
+  more: ['coordinator.mjs', 'scripts.mjs'],
+  before: ({ dir }) => {
+    copyFileSync(new URL('./coordinator.mjs', import.meta.url), join(dir, 'coordinator.mjs'));
+    writeFileSync(join(dir, 'scripts.mjs'), "export default (pi) => pi.on('session_start', () => pi.setActiveTools([...pi.getActiveTools(), 'codemode']));");
+  },
   calls: (text) => (text.includes(ASKS_NOTES) && writes
     ? [text, 'write', JSON.stringify({ path: 'notes.md', content: 'Order: close what finishes.' })] : undefined),
 });
@@ -1202,4 +1205,14 @@ test('what happened while the coordinator worked comes in one turn, without the 
   assert.equal(talk.split('(shop) finished').length, 2);
   assert.doesNotMatch(talk, /\(closed\) finished/);
   assert.equal(pi.talks.filter((said) => JSON.stringify(said).includes(') finished')).length, 1);
+});
+
+test('the coordinator calls its tools itself, so its conversation keeps each call', real, async (t) => {
+  const pi = await coordinator(t, false);
+  pi.send({ type: 'prompt', message: `CALL codemode ${JSON.stringify({ code: 'text(Object.keys(tools).join())' })}` });
+  await pi.settled();
+  const { result } = pi.seen.find(({ type, toolName }) => type === 'tool_execution_end' && toolName === 'codemode');
+  const callable = JSON.stringify(result.content);
+  assert.match(callable, /bash/);
+  assert.doesNotMatch(callable, /session_(list|open|close)/);
 });

@@ -8262,8 +8262,10 @@ fn what_it_says_to_a_session_stays_in_view(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     let call = |id: &str, name: &str, arguments: Value| json!({"type": "toolCall", "id": id, "name": name, "arguments": arguments});
     let gave = |id: &str, answer: Value| {
+        // Gentle Shell may add a note of its own after what a tool gave.
+        let text = format!("{answer}\n\nContext backstop: a note");
         json!({"role": "toolResult", "toolCallId": id, "isError": false, "details": {},
-               "content": [{"type": "text", "text": answer.to_string()}]})
+               "content": [{"type": "text", "text": text}]})
     };
     view.update(cx, |view, cx| {
         view.transcript.load_messages(&[
