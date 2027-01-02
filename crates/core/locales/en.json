@@ -102,6 +102,7 @@
   "dot.machine": "Machine",
   "dot.bot": "Bot",
   "dot.job": "Job",
+  "dot.stage_brief": "Local sessions · Need you: {needs_you} · Working or starting: {working} · Failed: {failed} · Finished turns to review: {unseen} · Idle: {idle} · Unknown: {unknown}\nVisible tasks · Pending: {pending} · In progress: {active} · Done: {done} · Failed: {task_failed} · Unknown: {task_unknown}\nVisible jobs · Running: {running} · Exited (result unverified): {exited} · Failed: {job_failed} · Unknown: {job_unknown}",
   "dot.welcome": "Hi, I’m Dot! Here’s where we left off in this chat.",
   "dot.tasks_unknown": "No task list is available for this chat.",
   "dot.jobs_now": "Jobs reported now:",

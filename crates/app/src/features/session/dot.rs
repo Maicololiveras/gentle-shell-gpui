@@ -32,66 +32,6 @@ fn previous_jobs(items: &[gentle_core::transcript::Item]) -> Vec<gentle_core::ge
     jobs
 }
 
-#[cfg(test)]
-mod tests {
-    use super::screen_running;
-
-    #[test]
-    fn dot_recovers_the_last_report_for_each_job() {
-        use gentle_core::transcript::Transcript;
-        use serde_json::json;
-
-        let mut history = Transcript::default();
-        for (id, status, label) in [(1, "started", "Build"), (2, "failed", "")] {
-            history.apply(&json!({
-                "type":"tool_execution_start", "toolCallId":id.to_string(),
-                "toolName":"monitor", "args":{}
-            }));
-            history.apply(&json!({
-                "type":"tool_execution_end", "toolCallId":id.to_string(),
-                "toolName":"monitor", "isError":false,
-                "result":{"details":{"gentleJobs":{"jobId":7,"status":status,"label":label}}}
-            }));
-        }
-        let jobs = super::previous_jobs(&history.items);
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].label, "Build");
-        assert_eq!(jobs[0].status, "failed");
-    }
-
-    #[test]
-    fn dot_screen_activity_tracks_execution_not_mentions_or_old_results() {
-        use gentle_core::transcript::Transcript;
-        use serde_json::json;
-
-        let mut transcript = Transcript::default();
-        transcript.apply(&json!({"type":"agent_start"}));
-        for name in ["browser", "screen_capture", "Screen"] {
-            transcript.apply(&json!({
-                "type":"tool_execution_start", "toolCallId":name, "toolName":name,
-                "args":{"text":"screen"}
-            }));
-        }
-        assert!(!screen_running(&transcript.items));
-        for id in ["denied", "active"] {
-            transcript.apply(&json!({
-                "type":"tool_execution_start", "toolCallId":id, "toolName":"screen",
-                "args":{"op":"click"}
-            }));
-            assert!(screen_running(&transcript.items));
-            if id == "denied" {
-                transcript.apply(&json!({
-                    "type":"tool_execution_end", "toolCallId":id, "toolName":"screen",
-                    "isError":true, "result":{}
-                }));
-                assert!(!screen_running(&transcript.items));
-            }
-        }
-        transcript.apply(&json!({"type":"agent_settled"}));
-        assert!(!screen_running(&transcript.items));
-    }
-}
-
 /// Only the compact editor that started capture can drain the result.
 #[derive(Default)]
 pub(crate) struct DotDictation(RefCell<Option<String>>, std::cell::Cell<bool>);
@@ -644,5 +584,65 @@ impl SessionView {
             let applied = self.desktop.cancel_subagent(task.id.clone());
             self.apply_supervision(applied, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_running;
+
+    #[test]
+    fn dot_recovers_the_last_report_for_each_job() {
+        use gentle_core::transcript::Transcript;
+        use serde_json::json;
+
+        let mut history = Transcript::default();
+        for (id, status, label) in [(1, "started", "Build"), (2, "failed", "")] {
+            history.apply(&json!({
+                "type":"tool_execution_start", "toolCallId":id.to_string(),
+                "toolName":"monitor", "args":{}
+            }));
+            history.apply(&json!({
+                "type":"tool_execution_end", "toolCallId":id.to_string(),
+                "toolName":"monitor", "isError":false,
+                "result":{"details":{"gentleJobs":{"jobId":7,"status":status,"label":label}}}
+            }));
+        }
+        let jobs = super::previous_jobs(&history.items);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].label, "Build");
+        assert_eq!(jobs[0].status, "failed");
+    }
+
+    #[test]
+    fn dot_screen_activity_tracks_execution_not_mentions_or_old_results() {
+        use gentle_core::transcript::Transcript;
+        use serde_json::json;
+
+        let mut transcript = Transcript::default();
+        transcript.apply(&json!({"type":"agent_start"}));
+        for name in ["browser", "screen_capture", "Screen"] {
+            transcript.apply(&json!({
+                "type":"tool_execution_start", "toolCallId":name, "toolName":name,
+                "args":{"text":"screen"}
+            }));
+        }
+        assert!(!screen_running(&transcript.items));
+        for id in ["denied", "active"] {
+            transcript.apply(&json!({
+                "type":"tool_execution_start", "toolCallId":id, "toolName":"screen",
+                "args":{"op":"click"}
+            }));
+            assert!(screen_running(&transcript.items));
+            if id == "denied" {
+                transcript.apply(&json!({
+                    "type":"tool_execution_end", "toolCallId":id, "toolName":"screen",
+                    "isError":true, "result":{}
+                }));
+                assert!(!screen_running(&transcript.items));
+            }
+        }
+        transcript.apply(&json!({"type":"agent_settled"}));
+        assert!(!screen_running(&transcript.items));
     }
 }

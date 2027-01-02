@@ -10218,7 +10218,8 @@ fn gentle_dot_plain_text_guards_preserve_the_main_draft(cx: &mut TestAppContext)
         view.transcript.running = true;
         assert!(!view.dot_send(&target, "busy", None, cx));
         view.transcript.running = false;
-        view.conversation += 1;
+        let asked = view.identity.ask(false);
+        view.identity.answered(asked, true);
         assert!(!view.dot_send(&target, "stale", None, cx));
         view.set_session_profile(Some("fixture".into()), cx);
         view.apply_state(
@@ -10371,7 +10372,8 @@ fn gentle_dot_checks_the_selected_file_and_destination(cx: &mut TestAppContext) 
         assert!(!attachment.check().unwrap()());
         let attachment = v.dot_loader().unwrap()(path.clone()).unwrap();
         let target = v.dot_target().unwrap();
-        v.conversation += 1;
+        let asked = v.identity.ask(false);
+        v.identity.answered(asked, true);
         assert!(!v.dot_send(&target, "check", Some(&attachment), cx));
         let target = v.dot_target().unwrap();
         assert!(v.dot_send(&target, "check", Some(&attachment), cx));
