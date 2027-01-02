@@ -7,6 +7,7 @@ mod at_work;
 mod attaching;
 mod away;
 mod closing;
+mod coordinator;
 mod glance;
 mod keyboard;
 mod load_all;

@@ -6,7 +6,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use gentle_core::backend::Backend;
 use gentle_core::command_center::{SessionEntry, SessionState, Site, session_state, tell_apart};
 use gentle_core::remote_machines::{THIS_MACHINE, Tone};
-use pi_rpc::remote::relay::SessionInfo;
+use pi_rpc::remote::relay::{COORDINATOR, SessionInfo};
 
 use super::*;
 use crate::features::backend::for_tab;
@@ -43,6 +43,25 @@ enum Found<'a> {
         machine: &'a remote::Machine,
         info: &'a SessionInfo,
     },
+}
+
+impl Found<'_> {
+    /// Whether it is this computer's coordinator.
+    fn is_coordinator(&self, cx: &App) -> bool {
+        match self {
+            Self::Built { agent, .. } => {
+                let agent = agent.read(cx);
+                let at = agent.remote_session();
+                at.is_some_and(|at| {
+                    at.session == COORDINATOR && remote::is_this_computer(&at.machine, cx)
+                })
+            }
+            Self::Saved { .. } => false,
+            Self::Detached { machine, info } => {
+                info.id == COORDINATOR && machine.is_this_computer()
+            }
+        }
+    }
 }
 
 impl Workspace {
@@ -194,6 +213,20 @@ impl Workspace {
     }
 
     fn session_entry(&self, session: Found, cx: &App) -> Option<SessionEntry<SessionKey>> {
+        let coordinator = session.is_coordinator(cx);
+        let entry = self.entry_of(session, cx)?;
+        // In no folder of the user's, wherever its tab is.
+        Some(match coordinator {
+            true => SessionEntry {
+                title: coordinator_site(cx).name,
+                workspace: coordinator_site(cx),
+                ..entry
+            },
+            false => entry,
+        })
+    }
+
+    fn entry_of(&self, session: Found, cx: &App) -> Option<SessionEntry<SessionKey>> {
         match session {
             Found::Built { id, agent, space } => self.built_session(id, &agent, space, cx),
             Found::Saved {
@@ -480,6 +513,16 @@ pub(super) fn machine_site(machine: &remote::Machine) -> Site {
         name: machine.saved.name.clone(),
         at: machine.saved.address(),
         os: machine.os().map(str::to_string),
+    }
+}
+
+/// This computer's coordinator, as somebody to write to.
+pub(super) fn coordinator_site(cx: &App) -> Site {
+    Site {
+        id: COORDINATOR.into(),
+        name: language::text(cx, "command_center.coordinator"),
+        at: String::new(),
+        os: None,
     }
 }
 

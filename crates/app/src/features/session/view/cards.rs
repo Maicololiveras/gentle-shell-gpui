@@ -359,6 +359,12 @@ fn custom_look(kind: &str, details: &serde_json::Value, cx: &App) -> CustomLook 
             language::text(cx, "session.cards.verification_reminder"),
             Tone::Warning,
         ),
+        // coordinator.mjs: what happened to a session it opened.
+        "gentle-coordinator.event" => look(
+            IconName::Info,
+            language::text(cx, "session.cards.session_news"),
+            Tone::Info,
+        ),
         other => look(IconName::Info, other.to_string(), Tone::Muted),
     }
 }
@@ -431,6 +437,10 @@ mod tests {
         assert_eq!(
             (reminder.title.as_str(), reminder.tone),
             ("Verification reminder", Tone::Warning)
+        );
+        assert_eq!(
+            look(cx, "gentle-coordinator.event", &json!({})).title,
+            "News from a session"
         );
         assert_eq!(look(cx, "some.type", &json!({})).title, "some.type");
     }

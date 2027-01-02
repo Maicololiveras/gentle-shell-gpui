@@ -127,6 +127,8 @@ pub struct Machine {
     /// Its server takes an answer to the question it lists from who isn't
     /// attached.
     answers_listed: bool,
+    /// Its server can have the session that manages the others.
+    coordinator: bool,
     terminal_sessions: bool,
     /// Present only on a connection whose hello offers this owner setting.
     pub(crate) idle_timeout: Option<IdleTimeout>,
@@ -905,6 +907,7 @@ impl Machine {
             closed: Vec::new(),
             close_undo: false,
             answers_listed: false,
+            coordinator: false,
             terminal_sessions: false,
             idle_timeout: None,
             close_asleep: None,
@@ -2301,6 +2304,7 @@ fn attached(
     };
     let close_undo = plain::closes_with_undo(hello);
     machine.answers_listed = plain::answers_listed(hello);
+    machine.coordinator = wire::has_coordinator(hello);
     machine.first_host_recovery = plain::supports_first_host_recovery(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.server = hello["server"].as_str().map(str::to_string);
@@ -3070,6 +3074,27 @@ pub fn start_there(
     Ok(answered)
 }
 
+/// The same for this computer's coordinator, which is the one there is when
+/// it already started.
+pub fn start_coordinator(
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Result<String, String>>, String> {
+    let asks = |id: &str| wire::coordinator(id);
+    let (id, machine) = ask(remote_machines::THIS_MACHINE, asks, cx)?.ok_or(GONE)?;
+    let (answer, answered) = async_channel::bounded(1);
+    machine.starting.insert(id, answer);
+    Ok(answered)
+}
+
+/// Whether this computer's server, in reach, can have a coordinator.
+pub fn has_coordinator(cx: &App) -> bool {
+    cx.try_global::<Remote>().is_some_and(|remote| {
+        let mut machines = remote.machines.list.iter();
+        let here = machines.find(|m| m.saved.fingerprint == remote_machines::THIS_MACHINE);
+        here.is_some_and(|here| here.coordinator && here.state == State::Connected)
+    })
+}
+
 /// Ask the machine for a session in `folder`: the request's id, and the
 /// machine to wait for its answer; none in an app that reaches no machine.
 fn ask_open<'a>(
@@ -3081,6 +3106,19 @@ fn ask_open<'a>(
     if folder.trim().is_empty() {
         return Err("Enter a folder on that machine, like ~/code/app.".into());
     }
+    let open = |id: &str| match agent {
+        Some(agent) => wire::with_agent(wire::open(id, folder), agent),
+        None => wire::open(id, folder),
+    };
+    ask(fingerprint, open, cx)
+}
+
+/// Ask the machine for a session with the `request` of that id.
+fn ask<'a>(
+    fingerprint: &str,
+    request: impl FnOnce(&str) -> Value,
+    cx: &'a mut App,
+) -> Result<Option<(String, &'a mut Machine)>, String> {
     if !cx.has_global::<Remote>() {
         return Ok(None);
     }
@@ -3093,11 +3131,9 @@ fn ask_open<'a>(
         .find(|machine| machine.saved.fingerprint == fingerprint)
         .ok_or(GONE)?;
     let connection = machine.connection.as_ref().ok_or(NOT_CONNECTED)?;
-    let mut open = wire::open(&id, folder);
-    if let Some(agent) = agent {
-        open = wire::with_agent(open, agent);
-    }
-    connection.send(&open).map_err(|err| format!("{err:#}"))?;
+    connection
+        .send(&request(&id))
+        .map_err(|err| format!("{err:#}"))?;
     Ok(Some((id, machine)))
 }
 
@@ -3532,6 +3568,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         closed: Vec::new(),
         close_undo: false,
         answers_listed: false,
+        coordinator: false,
         terminal_sessions: false,
         idle_timeout: None,
         close_asleep: None,
@@ -3785,6 +3822,7 @@ pub(crate) fn serve_machine(
     machine.connection = Some(Arc::new(connection));
     machine.close_undo = plain::closes_with_undo(hello);
     machine.answers_listed = plain::answers_listed(hello);
+    machine.coordinator = wire::has_coordinator(hello);
     machine.terminal_sessions = terminal_capability(&machine.saved, hello);
     machine.first_host_recovery = plain::supports_first_host_recovery(hello);
     machine.os = plain::server_os(hello).map(str::to_string);

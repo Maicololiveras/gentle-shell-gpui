@@ -1,0 +1,121 @@
+//! Who gets what is written for nobody: Gentle, the session of this computer
+//! that manages the others, unless the user chooses somebody else.
+
+use gentle_core::remote_machines::THIS_MACHINE;
+use pi_rpc::remote::relay::{self, Activity, COORDINATOR};
+use pi_rpc::remote::{Connection, plain};
+
+use super::super::super::all_sessions::tests::{Served, listed, serve};
+use super::*;
+
+impl Home {
+    /// Two sessions here, on a server that can have a coordinator.
+    fn with_coordinator(cx: &mut TestAppContext) -> (Self, Served, Connection) {
+        let mut home = Self::pair(cx);
+        let served = serve(Vec::new(), Vec::new(), &mut home.cx);
+        let mut hello = plain::hello();
+        hello["coordinator"] = json!(true);
+        hello["closeUndo"] = json!(true);
+        let end = home.answers_as(THIS_MACHINE, hello, &[]);
+        home.cx
+            .update(|_, cx| cx.remove_global::<InertTestBackend>());
+        (home, served, end)
+    }
+
+    /// The server lists it, in its own folder, and says it is there.
+    fn coordinator_answers(&mut self, end: &Connection, asked: &Value) {
+        let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
+        it.title = "Gentle".into();
+        end.send(&relay::sessions(&[it])).unwrap();
+        let id = asked["id"].as_str().unwrap();
+        end.send(&relay::opened(id, COORDINATOR)).unwrap();
+        self.comes_to_say("Sent to “Gentle”");
+    }
+
+    /// Waits until `end` is asked to give `text` to it.
+    fn coordinator_gets(&mut self, end: &Connection, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let asked = self.asked_all(end, "request", 1);
+            let gets = |it: &Value| it["session"] == COORDINATOR && it.to_string().contains(text);
+            if asked.iter().any(gets) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{asked:?}");
+        }
+    }
+}
+
+/// The first message starts it, in no workspace of its own; the next one goes
+/// to the same. Its tab only follows it: it isn't saved, and closing it ends
+/// nothing.
+#[gpui::test]
+fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    let (tabs, spaces) = (
+        home.tabs(),
+        home.workspace.read_with(&home.cx, |ws, _| ws.spaces.len()),
+    );
+    assert_eq!(home.talks_to(), "Gentle");
+    home.types("close what is done");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    home.coordinator_answers(&end, &asked[0]);
+    assert_eq!((home.tabs(), home.message()), (tabs + 1, String::new()));
+    assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], COORDINATOR);
+    let snapshot = relay::snapshot(
+        COORDINATOR,
+        json!([]),
+        json!({"sessionId": "s9"}),
+        Vec::new(),
+    );
+    end.send(&snapshot).unwrap();
+    home.coordinator_gets(&end, "close what is done");
+
+    assert_eq!(home.talks_to(), "Gentle");
+    home.types("and open another");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    home.coordinator_answers(&end, &asked[0]);
+    home.coordinator_gets(&end, "and open another");
+    assert_eq!(home.tabs(), tabs + 1, "the same tab");
+
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        assert_eq!(ws.spaces.len(), spaces);
+        let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
+        ws.close_pane(pane.unwrap(), window, cx);
+    });
+    assert!(home.asked_all(&end, "close", 0).is_empty(), "it goes on");
+}
+
+/// A new session and an open one are still chosen, and Gentle gets nothing.
+#[gpui::test]
+fn the_user_writes_past_gentle(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    home.target("command-center-target-new");
+    home.redraw();
+    assert!(home.talks_to().starts_with("New session in "));
+    home.target("command-center-target-coordinator");
+    home.redraw();
+    assert_eq!(home.talks_to(), "Gentle");
+    home.target("command-center-target-0");
+    home.redraw();
+    home.types("straight to it");
+    home.keys("enter");
+    home.redraw();
+    assert_eq!(home.message(), "");
+    assert!(home.asked_all(&end, "coordinator", 0).is_empty());
+}
+
+/// Refused, the message stays and the screen says why.
+#[gpui::test]
+fn a_message_gentle_did_not_get_stays(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    home.types("are you there");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    end.send(&relay::error(&asked[0], "no Pi here")).unwrap();
+    home.comes_to_say("Gentle didn't get your message, which is still here. no Pi here");
+    assert_eq!(home.message(), "are you there");
+}

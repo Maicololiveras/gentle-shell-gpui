@@ -284,6 +284,9 @@ pub struct CommandCenter {
     /// The tabs not built yet that have more than one pane, by their id: none
     /// of their sessions can close alone.
     pub shared_tabs: HashSet<usize>,
+    /// Who manages the other sessions, when this computer can have it: what is
+    /// written goes to it unless the user chooses somebody else.
+    pub coordinator: Option<Site>,
 }
 
 /// A conversation to write to: the one the session `key` showed when it was
@@ -580,6 +583,7 @@ impl CommandCenter {
             beside: None,
             came_from: None,
             shared_tabs: HashSet::new(),
+            coordinator: None,
             had_keyboard: None,
             press: None,
             drawn: (None, None, None),
@@ -634,8 +638,8 @@ impl CommandCenter {
         self.workspace = shown;
         self.machines = machines;
         let there = |id: &mut String| {
-            let mut sites = self.workspaces.iter().chain(&self.machines);
-            sites.all(|site| site.id != *id)
+            let sites = self.workspaces.iter().chain(&self.machines);
+            sites.chain(&self.coordinator).all(|site| site.id != *id)
         };
         self.new_in.take_if(there);
         self.follow_opened(cx);
@@ -690,13 +694,34 @@ impl CommandCenter {
         talks
     }
 
-    /// The workspace, or the machine, a new session goes to; none while there
-    /// is none.
+    /// The workspace, or the machine, a new session goes to, or the
+    /// coordinator; none while there is none.
     fn new_in(&self) -> Option<&Site> {
         let chosen = self.new_in.as_ref();
-        let mut sites = self.workspaces.iter().chain(&self.machines);
+        let sites = self.workspaces.iter().chain(&self.machines);
+        let mut sites = sites.chain(&self.coordinator);
         let chosen = chosen.and_then(|id| sites.find(|site| site.id == *id));
-        chosen.or(self.workspaces.get(self.workspace))
+        chosen
+            .or(self.by_default())
+            .or(self.workspaces.get(self.workspace))
+    }
+
+    /// The coordinator, when it gets what is written for nobody: not before
+    /// the first session, which the welcome starts.
+    fn by_default(&self) -> Option<&Site> {
+        let coordinator = self.coordinator.as_ref();
+        coordinator.filter(|_| !self.sessions.is_empty())
+    }
+
+    /// The id of the place chosen, or of the coordinator by default; none for
+    /// the workspace shown.
+    fn place_chosen(&self) -> Option<String> {
+        let chosen = self.new_in.as_ref();
+        chosen.or(self.by_default().map(|site| &site.id)).cloned()
+    }
+
+    fn is_coordinator(&self, id: &str) -> bool {
+        self.coordinator.as_ref().is_some_and(|site| site.id == id)
     }
 
     fn is_machine(&self, site: &Site) -> bool {
@@ -1671,6 +1696,10 @@ impl CommandCenter {
             let Some(site) = self.new_in() else {
                 return language::text(cx, "command_center.placeholder");
             };
+            if self.is_coordinator(&site.id) {
+                let says = language::text(cx, "command_center.hint.write");
+                return says.replace("{}", &site.name);
+            }
             let says = match self.is_machine(site) {
                 true => "command_center.hint.new_on",
                 false => "command_center.hint.new_in",
@@ -1718,7 +1747,7 @@ impl CommandCenter {
         self.focus_message(window, cx);
         let to = Destination {
             to: self.recipient(),
-            new_in: self.new_in.clone(),
+            new_in: self.place_chosen(),
             answers: self.answering(),
         };
         self.send_to(to, message, window, cx);
@@ -2094,7 +2123,7 @@ impl CommandCenter {
     ) {
         let now = self.recipient();
         let here = now.as_ref().map(Recipient::id) == to.as_ref().map(Recipient::id);
-        let here = here && (new_in.is_none() || new_in == self.new_in);
+        let here = here && (new_in.is_none() || new_in == self.place_chosen());
         if here && !self.written(cx) {
             self.fill(message, window, cx);
             self.note = Some(Note::refused(why));
@@ -2211,7 +2240,9 @@ impl CommandCenter {
     /// the workspace shown.
     pub fn picked_place(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.set_chosen(None, cx);
-        self.new_in = id;
+        let shown = self.workspaces.get(self.workspace);
+        let shown = shown.filter(|_| self.coordinator.is_some());
+        self.new_in = id.or(shown.map(|site| site.id.clone()));
         self.had_keyboard = None;
     }
 
@@ -2283,14 +2314,18 @@ impl CommandCenter {
 
     /// The name of `machine`, one of the others.
     fn name_there<'a>(&'a self, machine: &'a str) -> &'a str {
-        let mut machines = self.machines.iter();
+        let mut machines = self.machines.iter().chain(&self.coordinator);
         let found = machines.find(|site| site.id == machine);
         found.map_or(machine, |site| site.name.as_str())
     }
 
     /// `machine` starts a session for `message`.
     pub fn starts_there(&mut self, machine: &str, message: &Message, cx: &mut Context<Self>) {
-        let says = language::text(cx, "command_center.starting_on");
+        let says = match self.is_coordinator(machine) {
+            true => "command_center.starting_coordinator",
+            false => "command_center.starting_on",
+        };
+        let says = language::text(cx, says);
         self.note = Some(Note::said(says.replace("{}", self.name_there(machine))));
         if !self.starts(machine, message) {
             let left = self.has(message, cx);
@@ -2318,7 +2353,7 @@ impl CommandCenter {
     /// written again for a new session on its machine. The same words for
     /// anybody else are another message.
     fn in_field(&self, start: &Starting, cx: &App) -> bool {
-        let there = self.chosen.is_none() && self.new_in.as_ref() == Some(&start.machine);
+        let there = self.chosen.is_none() && self.place_chosen().as_ref() == Some(&start.machine);
         (start.left || there) && self.has(&start.message, cx)
     }
 
@@ -2336,8 +2371,17 @@ impl CommandCenter {
     /// That the connection to `machine` ended before it said whether a session
     /// started.
     fn unknown_start(&self, machine: &str, cx: &App) -> String {
+        if self.is_coordinator(machine) {
+            return self.coordinator_without("", cx);
+        }
         let says = language::text(cx, "command_center.refused.unknown");
         says.replace("{machine}", self.name_there(machine))
+    }
+
+    /// That the coordinator didn't get a message, and `why`.
+    fn coordinator_without(&self, why: &str, cx: &App) -> String {
+        let says = language::text(cx, "command_center.refused.coordinator");
+        says.replace("{why}", why).trim_end().to_string()
     }
 
     /// `machine` started no session for `message`, and `why`: it isn't known
@@ -2351,6 +2395,7 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) {
         let says = match why {
+            Some(why) if self.is_coordinator(machine) => self.coordinator_without(&why, cx),
             Some(why) => language::text(cx, "command_center.refused.there")
                 .replacen("{machine}", self.name_there(machine), 1)
                 .replacen("{why}", &why, 1),
@@ -2369,9 +2414,12 @@ impl CommandCenter {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let says = language::text(cx, "command_center.refused.started")
-            .replacen("{machine}", self.name_there(machine), 1)
-            .replacen("{why}", &why, 1);
+        let says = match self.is_coordinator(machine) {
+            true => self.coordinator_without(&why, cx),
+            false => language::text(cx, "command_center.refused.started")
+                .replacen("{machine}", self.name_there(machine), 1)
+                .replacen("{why}", &why, 1),
+        };
         self.stays(machine, message, says, open, window, cx);
     }
 
@@ -2423,6 +2471,7 @@ impl CommandCenter {
             false => cx.emit(CommandCenterEvent::Unsent),
         }
         let (says, place) = match on {
+            Some(id) if self.is_coordinator(id) => ("command_center.sent", self.name_there(id)),
             Some(machine) => ("command_center.sent_new_on", self.name_there(machine)),
             None => {
                 let mut sites = self.workspaces.iter();

@@ -1,5 +1,7 @@
 //! Keybinding action handlers.
 
+use pi_rpc::remote::relay::COORDINATOR;
+
 use super::*;
 
 impl Workspace {
@@ -135,7 +137,8 @@ impl Workspace {
         cx: &App,
     ) -> (Option<String>, Option<String>) {
         let here = crate::features::remote::is_this_computer(&at.machine, cx);
-        let listed = here.then(|| {
+        // The coordinator's folder is the server's, not one to work in.
+        let listed = (here && at.session != COORDINATOR).then(|| {
             let machine = all_sessions::lists(&at.machine, cx)?;
             let listed = machine.sessions.iter().find(|s| s.id == at.session)?;
             Some((listed.cwd.clone(), listed.session_file.clone()))
@@ -144,7 +147,8 @@ impl Workspace {
     }
 
     /// A pane that follows session `at`, or, `served` by this computer's
-    /// server, is on its agent.
+    /// server, is on its agent. The coordinator is only followed: closing its
+    /// tab doesn't end it, and its tab is never the one that starts it.
     fn relay_pane(
         &mut self,
         at: crate::features::remote::SessionRef,
@@ -155,7 +159,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> PaneId {
         let cwd = cwd.map_or_else(|| self.root(), PathBuf::from);
-        let session = if served {
+        let coordinator = at.session == COORDINATOR;
+        let session = if served && !coordinator {
             let file = file.map(PathBuf::from);
             cx.new(|cx| SessionView::new_served(cwd.clone(), at.session, file, window, cx))
         } else {
@@ -164,6 +169,9 @@ impl Workspace {
             // launch tab can start a different agent if its listing is stale.
             cx.new(|cx| SessionView::new_remote(cwd.clone(), at, window, cx))
         };
+        if coordinator {
+            session.update(cx, |session, _| session.leave_running());
+        }
         self.agent_pane(session, cwd, None, window, cx)
     }
 

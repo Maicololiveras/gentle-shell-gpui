@@ -910,7 +910,8 @@ impl CommandCenter {
         let new = |shown: bool, ix: usize, site: &Site| Choice {
             chosen: nobody && into == Some(&site.id),
             to: None,
-            new_in: (!shown).then(|| site.id.clone()),
+            // The one shown goes without saying, unless the coordinator does.
+            new_in: (!shown || self.coordinator.is_some()).then(|| site.id.clone()),
             name: self.new_in_words(site, cx),
             selector: match shown {
                 true => "command-center-target-new".into(),
@@ -939,14 +940,27 @@ impl CommandCenter {
         choices
     }
 
-    /// Who can get what is written: a new session in each of its places, and
-    /// the open ones.
+    /// Who can get what is written: the coordinator, a new session in each of
+    /// its places, and the open ones.
     fn choices(&self, cx: &App) -> Vec<Choice> {
         let now = self.recipient();
         let chosen =
             |to: Option<&Recipient>| now.as_ref().map(Recipient::id) == to.map(Recipient::id);
-        let mut choices = self.places(cx);
-        for (ix, entry) in self.sessions.iter().enumerate() {
+        let its_own = |entry: &SessionEntry<SessionKey>| self.is_coordinator(&entry.workspace.id);
+        let coordinator = self.coordinator.as_ref().map(|site| Choice {
+            chosen: match &now {
+                None => self.new_in() == Some(site),
+                Some(to) => self.entry(&to.talk.key).is_some_and(its_own),
+            },
+            to: None,
+            new_in: Some(site.id.clone()),
+            name: site.name.clone(),
+            selector: "command-center-target-coordinator".into(),
+        });
+        let mut choices: Vec<_> = coordinator.into_iter().collect();
+        choices.extend(self.places(cx));
+        let sessions = self.sessions.iter().enumerate();
+        for (ix, entry) in sessions.filter(|(_, entry)| !its_own(entry)) {
             let to = Recipient {
                 talk: self.talk(&entry.key, cx),
                 subagent: None,
@@ -982,6 +996,9 @@ impl CommandCenter {
 
     /// A new session in the workspace, or on the machine, `site`, in words.
     fn new_in_words(&self, site: &Site, cx: &App) -> String {
+        if self.is_coordinator(&site.id) {
+            return site.name.clone();
+        }
         let says = match self.is_machine(site) {
             true => "command_center.new_session_on",
             false => "command_center.new_session_in",

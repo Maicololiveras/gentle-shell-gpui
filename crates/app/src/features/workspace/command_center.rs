@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use gentle_core::command_center::tell_sites_apart;
 use gentle_core::remote_machines::THIS_MACHINE;
+use pi_rpc::remote::relay::COORDINATOR;
 
 use super::view::TITLE_ITEM;
 use super::*;
@@ -310,6 +311,10 @@ impl Workspace {
                 let sites = self.spaces.iter().map(all_sessions::space_site);
                 let place = |id: &String| sites.clone().position(|site| site.id == *id);
                 let at = space.as_ref().and_then(place);
+                if space.as_deref() == Some(COORDINATOR) {
+                    self.start_there(COORDINATOR, "", message.clone(), window, cx);
+                    return;
+                }
                 let machine = space.as_ref().filter(|id| {
                     let mut machines = remote::get(cx).into_iter().flat_map(|it| it.machines());
                     at.is_none() && machines.any(|machine| machine.saved.fingerprint == **id)
@@ -780,6 +785,7 @@ impl Workspace {
 
     /// Send `message` to a new session in `folder` on the machine whose key is
     /// `machine`, once it started there, in a tab behind the Command center.
+    /// [`COORDINATOR`] is this computer's, which may be there already.
     pub(super) fn start_there(
         &mut self,
         machine: &str,
@@ -792,7 +798,11 @@ impl Workspace {
             return;
         };
         let view = view.clone();
-        let answer = match remote::start_there(machine, folder, None, cx) {
+        let asked = match machine {
+            COORDINATOR => remote::start_coordinator(cx),
+            _ => remote::start_there(machine, folder, None, cx),
+        };
+        let answer = match asked {
             Ok(answer) => answer,
             Err(why) => {
                 view.update(cx, |view, cx| {
@@ -823,7 +833,11 @@ impl Workspace {
                         return;
                     }
                 };
-                let given = this.give_to_new(&machine, &session, &message, window, cx);
+                let at = match machine.as_str() {
+                    COORDINATOR => THIS_MACHINE,
+                    machine => machine,
+                };
+                let given = this.give_to_new(at, &session, &message, window, cx);
                 view.update(cx, |view, cx| match given {
                     Ok((pane, agent)) => {
                         let key = SessionKey::Pane(pane);
@@ -952,6 +966,8 @@ impl Workspace {
                 }
             }
             view.shared_tabs = shared_tabs;
+            view.coordinator =
+                remote::has_coordinator(cx).then(|| all_sessions::coordinator_site(cx));
             let spaces = (spaces, self.current);
             view.sync(sessions, agents, served, spaces, others, cx)
         });

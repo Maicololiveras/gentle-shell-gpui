@@ -19,6 +19,7 @@ use crate::features::remote::{
 use crate::features::terminal::{INITIAL_GRID, TerminalView};
 use crate::features::workspaces::MachineItem;
 use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
+use pi_rpc::remote::relay::COORDINATOR;
 
 /// Whether this computer's folders compare without case: its own file
 /// system doesn't tell `Repo` from `repo` apart. Another machine's folders
@@ -473,7 +474,8 @@ impl Workspace {
         machines::place_sessions(&listed, &open, &roots, IGNORE_CASE)
             .into_iter()
             .zip(&here.sessions)
-            .filter(|(placement, _)| *placement != Placement::Tab)
+            // The coordinator is no session to work in: the Command center has it.
+            .filter(|(placement, info)| *placement != Placement::Tab && info.id != COORDINATOR)
             .map(|(placement, info)| Detached {
                 at: SessionRef {
                     machine: here.saved.fingerprint.clone(),
@@ -4537,6 +4539,8 @@ mod tests {
             listed("held", &root),
             listed("loose", &root.join("src")),
             listed("stray", &scratch.0.join("elsewhere")),
+            // Never a row: the Command center has it.
+            listed(super::COORDINATOR, &scratch.0.join("state")),
         ];
         cx.update(|_, cx| remote::serve_this_machine(connection, sessions, cx));
 
