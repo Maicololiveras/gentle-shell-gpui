@@ -289,6 +289,15 @@ A new/open session (`new_session`/`switch_session`) resets the Desktop channel: 
 
 The Agents panel's Stop button uses `cancel_subagent` when the peer offers it; a peer without the method (or a server `unsupported_method` answer) keeps the legacy "ask the agent to run `subagent_cancel`" prompt exactly once. Jobs cancel over `cancel_job` with no legacy prompt. Model, tokens and cost are shown per helper from the typed `usage` window, with an honest "unavailable" marker where the input/output/cache/reasoning breakdown is not recorded, and for the cost of an in-flight helper that still reports `0.0` (a settled helper's `0.0000` is a real free run) or says `null`: `usage.cost` is `null` when nobody knows it, and can't be absent. Totals leave those out. Prompt, tool output, paths and error text never cross the wire. The routed `model` is also shown on each helper's row in the Agents table, and with its `thinking` level in the helpers popover. The legacy `gentle-agents` widget carries no model, so on an older Shell no helper shows one.
 
+### The coordinator (`host/coordinator.rs`, `coordinator.mjs`)
+
+One Gentle Shell session of the server, with the fixed id `coordinator` and its folder in the server's state, manages the others. The machine's owner starts it with the relay message `coordinator`; it survives a restart as any session.
+
+- **Its tools** (`session_list`, `_read`, `_open`, `_message`, `_answer`, `_stop`, `_sleep`, `_close`) come from an extension that only that session gets. Each call is an `input` dialog with the title `gentle-coordinator:call` and the call as its placeholder; the server answers it and no client sees it. Who calls is the process that wrote the dialog, never what it says: from any other session it is cancelled.
+- **What it may do:** it reads and writes to any session, but answers, stops, puts to sleep and closes only those it opened (`coordinator.json`). It doesn't close one a client has open, nor one the server wouldn't put to sleep.
+- **Record:** `coordinator.log` has a JSON line before each act, and another one when it fails. An act that can't be recorded isn't done.
+- **What it is told:** when a session it opened finishes its turn, asks or fails, by the prompt `/gentle-coordinator:event`, which starts a turn of it.
+
 ### Agents of other providers (`pi_rpc::extensions`, `run-agent.mjs`)
 
 The server adds one more `--extension` to every Gentle Shell session it starts (`Host::give_run_agent`): the app's tabs on this computer, the phone's and SSH sessions. Bots, sessions of Claude or Antigravity, and agents in WSL, a container or a virtual machine, which the app starts itself, don't get it. If the file can't be written the session opens without it.

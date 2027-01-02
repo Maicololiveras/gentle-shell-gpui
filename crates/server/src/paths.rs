@@ -77,6 +77,16 @@ impl Paths {
         self.dir.join("bots.json")
     }
 
+    /// The sessions the coordinator opened.
+    pub fn coordinator(&self) -> PathBuf {
+        self.dir.join("coordinator.json")
+    }
+
+    /// What the coordinator did, a JSON line each.
+    pub fn coordinator_log(&self) -> PathBuf {
+        self.dir.join("coordinator.log")
+    }
+
     /// Private history for a validated server-issued bot id.
     pub fn bot_assignments(&self, bot_id: &str) -> PathBuf {
         self.dir.join(format!("bot-{bot_id}-assignments.json"))

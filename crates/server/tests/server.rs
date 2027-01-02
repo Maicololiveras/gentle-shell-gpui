@@ -12,6 +12,8 @@ use pi_rpc::remote::relay;
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::{Value, json};
 
+#[path = "server/coordinator.rs"]
+mod coordinator;
 #[path = "server/engines.rs"]
 mod engines;
 #[path = "server/library.rs"]
@@ -9463,7 +9465,7 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
         "answerListed": true, "engram": true, "files": true, "login": true, "theme": true,
         "holdsAsleep": true, "agents": true,
-        "terminalSessions": true, "intercom": true, "os": std::env::consts::OS});
+        "terminalSessions": true, "intercom": true, "coordinator": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
     assert!(plain::runs_exec(&hello));
     assert!(plain::runs_login(&hello));

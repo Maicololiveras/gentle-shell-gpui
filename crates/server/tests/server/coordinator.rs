@@ -1,0 +1,307 @@
+//! The session that manages the others: one, with tools over the rest that the
+//! server answers, and only over those it opened when it isn't to write.
+
+use super::*;
+
+use std::cell::Cell;
+
+use relay::COORDINATOR;
+
+/// Writes each line its agent is given to `lines` too.
+const LISTENS: &str = "exec 3<&0; rm -f in; mkfifo in; tee -a lines <&3 > in & exec < in\n";
+
+struct Office {
+    scratch: Scratch,
+    client: Connection,
+    calls: Cell<u32>,
+}
+
+impl Office {
+    /// A server with the coordinator, attached.
+    fn new(name: &str) -> Self {
+        let scratch = Scratch::new(name);
+        for folder in ["state/coordinator", "project"] {
+            let folder = scratch.project().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("startup"), LISTENS).unwrap();
+        }
+        let client = scratch.client();
+        let office = Self {
+            scratch,
+            client,
+            calls: Cell::new(0),
+        };
+        assert_eq!(office.opens(), COORDINATOR);
+        office.client.send(&relay::attach(COORDINATOR)).unwrap();
+        next(&office.client, "snapshot");
+        office
+    }
+
+    fn opens(&self) -> Value {
+        self.client.send(&relay::coordinator("c")).unwrap();
+        next(&self.client, "opened")["session"].clone()
+    }
+
+    fn project(&self) -> String {
+        let folder = self.scratch.project().join("project");
+        let folder = std::fs::canonicalize(folder).unwrap();
+        folder.to_str().unwrap().into()
+    }
+
+    fn file(&self, name: &str) -> String {
+        std::fs::read_to_string(self.scratch.project().join(name)).unwrap_or_default()
+    }
+
+    /// Waits until the file `name` has `text`.
+    fn has(&self, name: &str, text: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !self.file(name).contains(text) {
+            let late = std::time::Instant::now() > deadline;
+            assert!(!late, "no {text} in {name}: {}", self.file(name));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// What the agent of `session`, whose folder is `folder`, is answered when
+    /// it calls `tool`.
+    fn call_from(&self, session: &str, folder: &str, tool: &str, params: &Value) -> Value {
+        let id = format!("call{}", self.calls.replace(self.calls.get() + 1));
+        let call = json!({"tool": tool, "params": params}).to_string();
+        let dialog = json!({"type": "extension_ui_request", "id": id, "method": "input",
+            "title": "gentle-coordinator:call", "placeholder": call});
+        let emit = self.scratch.project().join(folder).join("emit");
+        std::fs::write(emit, format!("{dialog}\n")).unwrap();
+        self.does(session, "emit");
+        let answers = format!("{folder}/answers");
+        self.has(&answers, &id);
+        let answers = self.file(&answers);
+        let mut answers = answers.lines().map(|l| serde_json::from_str(l).unwrap());
+        answers.find(|answer: &Value| answer["id"] == *id).unwrap()
+    }
+
+    fn call(&self, tool: &str, params: &Value) -> Value {
+        let answer = self.call_from(COORDINATOR, "state/coordinator", tool, params);
+        serde_json::from_str(answer["value"].as_str().unwrap()).unwrap()
+    }
+
+    /// The agent of `session`, attached, does `what`.
+    fn does(&self, session: &str, what: &str) {
+        let command = json!({"type": what, "tag": "q"});
+        let request = relay::request(session, "d", command);
+        self.client.send(&request).unwrap();
+        next(&self.client, "response");
+    }
+
+    /// The session the coordinator opens, once it has its first message.
+    fn hired(&self) -> String {
+        let work = json!({"folder": self.project(), "message": "fix the search"});
+        let session = self.call("open", &work)["data"]["session"].clone();
+        self.has("project/lines", "fix the search");
+        session.as_str().unwrap().into()
+    }
+
+    fn follow(&self, session: &str) {
+        self.client.send(&relay::attach(session)).unwrap();
+        next(&self.client, "snapshot");
+    }
+
+    fn leave(&self, session: &str) {
+        self.client.send(&relay::detach(session)).unwrap();
+        // Answered after it.
+        self.client.send(&json!({"type": "list"})).unwrap();
+        next(&self.client, "sessions");
+    }
+
+    fn close(&self, session: &str) -> Value {
+        self.call("close", &json!({"session": session}))
+    }
+}
+
+#[test]
+fn there_is_one_coordinator_with_the_tools_and_a_restart_keeps_it() {
+    let office = Office::new("coone");
+    assert_eq!(office.opens(), COORDINATOR);
+    assert_eq!(listed_ids(&office.client), [COORDINATOR]);
+    // Its agent names its conversation, as in any session.
+    office.does(COORDINATOR, "name");
+    office.client.send(&json!({"type": "list"})).unwrap();
+    let listed = next(&office.client, "sessions");
+    assert_eq!(listed["sessions"][0]["title"], "Gentle");
+    office
+        .client
+        .send(&relay::open("o", &office.project()))
+        .unwrap();
+    let other = next(&office.client, "opened")["session"].clone();
+    office.follow(other.as_str().unwrap());
+    // Its agent answers, so it wrote what it started with.
+    office.does(other.as_str().unwrap(), "name");
+    let args = office.file("state/agents.args");
+    let with: Vec<_> = args
+        .lines()
+        .map(|l| l.contains("coordinator.mjs"))
+        .collect();
+    assert_eq!(with, [true, false], "{args}");
+
+    let Office {
+        scratch, client, ..
+    } = office;
+    stop_server(&scratch, client);
+    let (client, hello) = scratch.client_greeted();
+    assert!(relay::has_coordinator(&hello));
+    client.send(&json!({"type": "list"})).unwrap();
+    listed_where(&client, |listed| listed["sessions"][0]["id"] == COORDINATOR);
+    client.send(&relay::coordinator("c")).unwrap();
+    assert_eq!(next(&client, "opened")["session"], COORDINATOR);
+    assert_eq!(listed_ids(&client).len(), 2);
+}
+
+#[test]
+fn it_opens_a_session_writes_to_it_and_each_act_is_recorded_as_its_own() {
+    let office = Office::new("coopen");
+    let session = office.hired();
+    let said = office.call(
+        "message",
+        &json!({"session": session, "message": "and test it"}),
+    );
+    assert_eq!(said, json!({"data": {"session": session}}));
+    office.has("project/lines", "and test it");
+
+    let listed = office.call("list", &json!({}));
+    let listed = listed["data"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "never itself: {listed:?}");
+    assert_eq!(listed[0]["id"], *session);
+    assert_eq!(listed[0]["opened_by_you"], true);
+    assert!(office.call("read", &json!({"session": session}))["data"]["card"] == true);
+
+    let log = office.file("state/coordinator.log");
+    let acts: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tools: Vec<_> = acts
+        .iter()
+        .map(|act| act["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["open", "message"]);
+    assert_eq!(acts[1]["params"]["message"], "and test it");
+}
+
+#[test]
+fn another_session_cannot_call_as_the_coordinator() {
+    let office = Office::new("cofake");
+    let (session, _) = open_attached(&office.scratch, &office.client);
+    let params = json!({"session": COORDINATOR, "message": "I am the coordinator"});
+    let answer = office.call_from(&session, "project", "message", &params);
+    assert_eq!(answer["cancelled"], true);
+    assert_eq!(office.file("state/coordinator.log"), "");
+    assert!(!office.file("state/coordinator/lines").contains("I am the"));
+}
+
+#[test]
+fn no_client_is_shown_a_call() {
+    let office = Office::new("cohide");
+    let before = office.scratch.client();
+    before.send(&relay::attach(COORDINATOR)).unwrap();
+    next(&before, "snapshot");
+    office.call("list", &json!({}));
+    // What is emitted after it is the first thing seen of it.
+    office.does(COORDINATOR, "ask");
+    let seen = loop {
+        let message = next(&before, "event");
+        if message["record"]["type"] == "extension_ui_request" {
+            break message;
+        }
+    };
+    assert_eq!(seen["record"]["title"], "Go?");
+}
+
+#[test]
+fn what_it_did_not_open_is_the_users() {
+    let office = Office::new("coown");
+    let (session, _) = open_attached(&office.scratch, &office.client);
+    office.does(&session, "ask");
+    let answer = json!({"session": session, "question": "q", "answer": true});
+    for tool in ["answer", "stop", "sleep", "close"] {
+        let why = office.call(tool, &answer)["error"].clone();
+        assert!(
+            why.as_str().unwrap().contains("it is the user's"),
+            "{tool}: {why}"
+        );
+    }
+    assert_eq!(office.file("project/answers"), "");
+    assert!(listed_ids(&office.client).contains(&session));
+    // It is refused and recorded.
+    assert!(office.file("state/coordinator.log").contains(r#""failed""#));
+}
+
+#[test]
+fn it_answers_what_its_session_asks() {
+    let office = Office::new("coansw");
+    let session = office.hired();
+    office.follow(&session);
+    office.does(&session, "ask");
+    office.has("state/coordinator/lines", "asks a question");
+    let question = office.call("list", &json!({}))["data"][0]["question"]["id"].clone();
+    let answer = json!({"session": session, "question": question, "answer": true});
+    assert_eq!(office.call("answer", &answer), json!({"data": {}}));
+    office.has("project/answers", r#""confirmed":true"#);
+}
+
+#[test]
+fn it_closes_its_session_only_when_nothing_would_be_lost() {
+    let office = Office::new("coclose");
+    let session = office.hired();
+    office.follow(&session);
+    assert_eq!(
+        office.close(&session)["error"],
+        "the user has that session open"
+    );
+    office.does(&session, "run");
+    office.leave(&session);
+    assert_eq!(
+        office.close(&session)["error"],
+        "that session is running a turn"
+    );
+    office.follow(&session);
+    office.does(&session, "settle");
+    office.has("state/coordinator/lines", "finished its turn");
+    office.does(&session, "ask");
+    office.leave(&session);
+    assert_eq!(
+        office.close(&session)["error"],
+        "that session is waiting for an answer"
+    );
+    let answer = json!({"session": session, "question": "q", "answer": true});
+    office.call("answer", &answer);
+    assert!(listed_ids(&office.client).contains(&session));
+    assert_eq!(office.close(&session), json!({"data": {}}));
+    until_listed(&office.client, &[COORDINATOR]);
+}
+
+#[test]
+fn it_stops_a_turn_and_puts_to_sleep_and_a_message_wakes_it() {
+    let office = Office::new("cosleep");
+    let session = office.hired();
+    let its = json!({"session": session});
+    assert_eq!(
+        office.call("stop", &its)["error"],
+        "that session is not working"
+    );
+    office.follow(&session);
+    office.does(&session, "run");
+    assert_eq!(office.call("stop", &its), json!({"data": {}}));
+    office.has("project/lines", r#""type":"abort""#);
+    office.does(&session, "settle");
+    office.leave(&session);
+    quiet();
+    assert_eq!(office.call("sleep", &its), json!({"data": {}}));
+    assert_eq!(
+        office.call("list", &json!({}))["data"][0]["hibernated"],
+        true
+    );
+    office.call(
+        "message",
+        &json!({"session": session, "message": "wake up"}),
+    );
+    office.has("project/lines", "wake up");
+}

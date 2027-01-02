@@ -658,6 +658,10 @@ fn read_records(
                 }
                 continue;
             }
+            // The server's to answer.
+            Ok(Record::Ui(request)) if extensions::coordinator_call(&request.method).is_some() => {
+                Incoming::Ui(request)
+            }
             Ok(Record::Ui(request)) => {
                 let mut taps = taps.lock().unwrap();
                 let dialog = request.method.is_dialog();

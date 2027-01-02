@@ -1,17 +1,20 @@
 //! What the server gives each Gentle Shell session it starts: `run_agent`, for
 //! agents of other providers (`run-agent.mjs`, whose engine is `agent-rpc
-//! gentle-shell`), and what the session then says of them.
+//! gentle-shell`), and what the session then says of them. And what it gives the
+//! one that manages the others (`coordinator.mjs`).
 
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
 use gentle_core::activity::{self, Activity};
+use serde_json::Value;
 
 use crate::desktop_rpc::{DesktopAgent, DesktopRecord, decode_payload};
 use crate::{LaunchSpec, UiMethod};
 
 const RUN_AGENT: &str = include_str!("run-agent.mjs");
+const COORDINATOR: &str = include_str!("coordinator.mjs");
 
 /// The widget with the agents `run_agent` started. It isn't Gentle Shell's own,
 /// which has its whole list each time: whoever shows them joins both.
@@ -29,6 +32,24 @@ pub const MODELS_RELOAD_WIDGET: &str = "gentle-run-agents:models";
 /// as a question of an agent. Cleared, nobody waits for its answer any more: Pi
 /// writes nothing for it, and only this side knows the dialog's id.
 pub(crate) const QUESTION_MARK: &str = "gentle-run-agents:question:";
+
+/// The title of the dialog that is a call of a tool of `coordinator.mjs`. The
+/// server answers it: no client is shown one.
+const COORDINATOR_CALL: &str = "gentle-coordinator:call";
+/// The prompt that tells the coordinator, with a JSON object after it, what
+/// happened to a session it opened.
+pub const COORDINATOR_EVENT: &str = "/gentle-coordinator:event";
+
+/// The call, `{"tool", "params"}`, that a dialog of the coordinator's tools is.
+pub fn coordinator_call(request: &UiMethod) -> Option<Value> {
+    match request {
+        UiMethod::Input { title, placeholder } if title == COORDINATOR_CALL => {
+            let call = placeholder.as_deref().unwrap_or_default();
+            Some(serde_json::from_str(call).unwrap_or_default())
+        }
+        _ => None,
+    }
+}
 
 /// The agents `run_agent` started in a session, those that ended too.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,10 +107,7 @@ pub fn give_run_agent(
     sessions: &Path,
     harness: &Path,
 ) -> io::Result<()> {
-    let file = state.join("extensions").join("run-agent.mjs");
-    write_if_changed(&file)?;
-    spec.args.push("--extension".into());
-    spec.args.push(file.to_string_lossy().into_owned());
+    load(spec, state, "run-agent.mjs", RUN_AGENT)?;
     for (name, path) in [
         ("GENTLE_SHELL_AGENTS_PROGRAM", program),
         ("GENTLE_SHELL_AGENTS_SESSIONS", sessions),
@@ -100,21 +118,35 @@ pub fn give_run_agent(
     Ok(())
 }
 
+/// Makes `spec` load the tools over the other sessions, kept in `state`.
+pub fn give_coordinator(spec: &mut LaunchSpec, state: &Path) -> io::Result<()> {
+    load(spec, state, "coordinator.mjs", COORDINATOR)
+}
+
+/// Makes `spec` load the extension `text`, kept in `state` as `name`.
+fn load(spec: &mut LaunchSpec, state: &Path, name: &str, text: &str) -> io::Result<()> {
+    let file = state.join("extensions").join(name);
+    write_if_changed(&file, text)?;
+    spec.args.push("--extension".into());
+    spec.args.push(file.to_string_lossy().into_owned());
+    Ok(())
+}
+
 /// Sessions can start at once: none reads it half written.
-fn write_if_changed(file: &Path) -> io::Result<()> {
+fn write_if_changed(file: &Path, text: &str) -> io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|error| error.into_inner());
-    if std::fs::read(file).is_ok_and(|text| text == RUN_AGENT.as_bytes()) {
+    if std::fs::read(file).is_ok_and(|there| there == text.as_bytes()) {
         return Ok(());
     }
     std::fs::create_dir_all(file.parent().unwrap_or(file))?;
-    std::fs::write(file, RUN_AGENT)
+    std::fs::write(file, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn widget(key: &str, lines: Option<Vec<String>>) -> UiMethod {
         UiMethod::SetWidget {

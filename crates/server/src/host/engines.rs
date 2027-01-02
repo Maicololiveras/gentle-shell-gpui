@@ -420,6 +420,9 @@ impl Server {
         if !same && found.bot_id.is_some() {
             return Err(BOT_AGENT.into());
         }
+        if !same && session == wire::COORDINATOR {
+            return Err("the coordinator runs only on Gentle Shell".into());
+        }
         if !same && found.closing {
             return Err("that session is closing".into());
         }

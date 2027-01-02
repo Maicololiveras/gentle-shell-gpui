@@ -37,6 +37,7 @@
 //! (`--web`, or `web` from this machine), serves the phone on loopback
 //! ([`crate::web`]).
 
+mod coordinator;
 mod engines;
 mod library;
 mod models;
@@ -54,7 +55,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gentle_core::activity::is_active_status;
 use pi_rpc::desktop_rpc::{DesktopAgent, DesktopJob, DesktopRecord, decode_widget};
-use pi_rpc::extensions::{RUN_AGENTS_WIDGET, RunAgents};
+use pi_rpc::extensions::{RUN_AGENTS_WIDGET, RunAgents, coordinator_call};
 use pi_rpc::remote::proxy::WebProxy;
 use pi_rpc::remote::relay::{self as wire, Activity, Agent, DeviceMessage, Launch, SessionInfo};
 use pi_rpc::remote::{Connection, Stream, plain};
@@ -614,6 +615,8 @@ pub fn hello(terminals: bool) -> Value {
     hello["closeUndo"] = json!(true);
     // A listed question is answered without attaching (plain::answers_listed).
     hello["answerListed"] = json!(true);
+    // It can have a session that manages the others (wire::has_coordinator).
+    hello["coordinator"] = json!(true);
     // It runs `exec` for the machine's owner (plain::runs_exec), reads its
     // Engram (plain::runs_engram) and its files (plain::runs_files) for the
     // same clients, and when it has terminals (Unix) opens them for them
@@ -981,10 +984,11 @@ struct Session {
 
 impl Session {
     /// Take the name its agent gave it; whether the title changed. An empty
-    /// name keeps the title it has.
+    /// name keeps the title it has, and so does the coordinator, which is the
+    /// same one whatever it talks about.
     fn rename(&mut self, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() {
+        if name.is_empty() || self.id == wire::COORDINATOR {
             return false;
         }
         self.named = true;
@@ -3404,50 +3408,13 @@ impl Server {
                 })
                 .map(|()| None)
                 .map_err(|error| Refusal::from(format!("could not look for agents: {error}"))),
+            DeviceMessage::Coordinator { id } => {
+                owner("open the coordinator")?;
+                let session = self.open_coordinator()?;
+                Ok(Some(wire::opened(&id, &session)))
+            }
             DeviceMessage::Close { session, undo } => {
-                let mut state = self.state.lock().unwrap();
-                // Another client still follows it: a close it could undo
-                // only lets go of this client, as a detach.
-                let followed = state.clients.iter().any(|client| {
-                    client.number != number && client.attached.iter().any(|a| a.session == session)
-                });
-                let (ended, process) = match state.session(&session) {
-                    None => return Err(NO_SESSION.into()),
-                    Some(found) => (found.ended.is_some(), found.process.clone()),
-                };
-                if ended {
-                    // Its agent is gone already: closing only unlists it.
-                    drop(state);
-                    self.unlist(&session);
-                } else if undo.is_some() && followed {
-                    drop(state);
-                    return Ok(self.detach(number, &session).unwrap_or(None));
-                } else if let Some(secs) = undo {
-                    // A newer close replaces the timer of an older one. It
-                    // keeps the window either way: its agent runs on hidden
-                    // and stops when the window ends, or, asleep, it has
-                    // none and is unlisted then.
-                    let (pending, cancelled) = mpsc::channel();
-                    if let Some(found) = state.session(&session) {
-                        found.closed = Some(pending);
-                    }
-                    state.persist(&self.saved_path());
-                    state.announce();
-                    drop(state);
-                    eprintln!("session {session}: closed, undoable for {secs} s");
-                    self.close_later(&session, cancelled, Duration::from_secs(secs));
-                } else if let Some(process) = process {
-                    if let Some(found) = state.session(&session) {
-                        found.closing = true;
-                    }
-                    process.shutdown(STOP_GRACE);
-                } else {
-                    // Asleep, with no window: there is no agent to stop, and
-                    // nothing that would end it, so it is unlisted now.
-                    drop(state);
-                    self.unlist(&session);
-                }
-                Ok(None)
+                self.close(self.state.lock().unwrap(), number, &session, undo)
             }
             DeviceMessage::Hibernate { session } => {
                 self.hibernate(&session, false)?;
@@ -4267,7 +4234,8 @@ impl Server {
                 .work
                 .relay(process, command)
                 .map_err(|err| format!("{err:#}"))?;
-            if let Some(text) = wrote {
+            // What the coordinator writes isn't what the user wrote.
+            if let Some(text) = wrote.filter(|_| number != coordinator::ITS_CLIENT) {
                 found.told.wrote(&ours, text);
             }
             found.note_activity();
@@ -4861,6 +4829,58 @@ impl Server {
         self.drop_uploads(id);
     }
 
+    /// Close `session` for client `number`, which has the `state`.
+    fn close(
+        self: &Arc<Self>,
+        mut state: MutexGuard<'_, State>,
+        number: u64,
+        session: &str,
+        undo: Option<u64>,
+    ) -> Result<Option<Value>, Refusal> {
+        // Another client still follows it: a close it could undo
+        // only lets go of this client, as a detach.
+        let followed = state.clients.iter().any(|client| {
+            client.number != number && client.attached.iter().any(|a| a.session == session)
+        });
+        let (ended, process) = match state.session(session) {
+            None => return Err(NO_SESSION.into()),
+            Some(found) => (found.ended.is_some(), found.process.clone()),
+        };
+        if ended {
+            // Its agent is gone already: closing only unlists it.
+            drop(state);
+            self.unlist(session);
+        } else if undo.is_some() && followed {
+            drop(state);
+            return Ok(self.detach(number, session).unwrap_or(None));
+        } else if let Some(secs) = undo {
+            // A newer close replaces the timer of an older one. It
+            // keeps the window either way: its agent runs on hidden
+            // and stops when the window ends, or, asleep, it has
+            // none and is unlisted then.
+            let (pending, cancelled) = mpsc::channel();
+            if let Some(found) = state.session(session) {
+                found.closed = Some(pending);
+            }
+            state.persist(&self.saved_path());
+            state.announce();
+            drop(state);
+            eprintln!("session {session}: closed, undoable for {secs} s");
+            self.close_later(session, cancelled, Duration::from_secs(secs));
+        } else if let Some(process) = process {
+            if let Some(found) = state.session(session) {
+                found.closing = true;
+            }
+            process.shutdown(STOP_GRACE);
+        } else {
+            // Asleep, with no window: there is no agent to stop, and
+            // nothing that would end it, so it is unlisted now.
+            drop(state);
+            self.unlist(session);
+        }
+        Ok(None)
+    }
+
     /// Start an agent in `cwd` (`~` is this account's home), by `launch`
     /// when given, resuming `resume`; list it and save it.
     fn open(
@@ -5254,6 +5274,10 @@ impl Server {
         {
             // It works without, as it always did.
             eprintln!("a session opens without run_agent: {error:#}");
+        }
+        if agent.is_none() && cwd == self.paths.dir.join(wire::COORDINATOR) {
+            pi_rpc::extensions::give_coordinator(&mut spec, &self.paths.dir)
+                .map_err(|error| format!("could not write its tools: {error}"))?;
         }
         Ok(spec)
     }
@@ -5673,6 +5697,13 @@ impl Server {
                             self.hear_answer(id, generation, &request);
                             continue;
                         }
+                        if let Some(call) = coordinator_call(&request.method) {
+                            if let Some(process) = session.process.clone() {
+                                drop(state);
+                                self.coordinator_calls(id, process, request.id, call);
+                            }
+                            continue;
+                        }
                         if session.answers_itself(&request) {
                             continue;
                         }
@@ -5681,6 +5712,8 @@ impl Server {
                         }
                         session.questions.push((request, now_ms()));
                         state.touched(id);
+                        drop(state);
+                        self.tell_coordinator(id, "asks a question");
                     }
                 }
                 Incoming::Event(event) => {
@@ -5767,6 +5800,9 @@ impl Server {
                             _ if told => {}
                             _ => continue,
                         }
+                        let finished = event["type"] == "agent_settled"
+                            && event["aborted"] != true
+                            && session.background.is_empty();
                         // Saved as it starts and ends its work, so a server
                         // that is killed says what it cut when it is back.
                         if retitled || session.unfinished() != unfinished {
@@ -5777,6 +5813,10 @@ impl Server {
                             crate::intercom::settle(self);
                         }
                         state.touched(id);
+                        if finished {
+                            drop(state);
+                            self.tell_coordinator(id, "finished its turn");
+                        }
                     }
                 }
                 Incoming::Stderr(line) => {
@@ -5825,6 +5865,7 @@ impl Server {
             session.exit_code = code;
             return;
         }
+        let mut failed = false;
         match ended_by(exit, session.closing || stopping) {
             // It comes back with the server, as it was: `stop` saves it.
             None if stopping && !session.closing => {
@@ -5836,6 +5877,7 @@ impl Server {
                 state.persist(&self.saved_path());
             }
             Some(why) => {
+                failed = true;
                 session.ended = Some(why);
                 session.exit_code = code;
                 session.work = Work::default();
@@ -5850,6 +5892,9 @@ impl Server {
         }
         state.announce();
         drop(state);
+        if failed {
+            self.tell_coordinator(id, "failed: its agent stopped");
+        }
         self.drop_uploads(id);
     }
 

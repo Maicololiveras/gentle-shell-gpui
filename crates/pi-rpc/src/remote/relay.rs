@@ -118,6 +118,11 @@
 //! - To a server whose `hello` says `"theme": true` ([`supports_theme`]):
 //!   `{"type":"theme","id":"…"}` asks for the theme its machine's desktop
 //!   app wears, answered by the host's `theme`.
+//! - To a server whose `hello` says `"coordinator": true`
+//!   ([`has_coordinator`]), from the machine's owner:
+//!   `{"type":"coordinator","id":"…"}` starts the session that manages the
+//!   others, unless it is there, and the server answers `opened` with
+//!   [`COORDINATOR`]. A client tells it in the list by that id.
 //! - To a server whose `hello` says `"agents": true`:
 //!   `{"type":"agents","id":"…"}` asks which agents its machine has besides
 //!   Gentle Shell, answered by the host's `agents`.
@@ -608,6 +613,21 @@ pub fn with_agent(mut message: Value, agent: Agent) -> Value {
     message
 }
 
+/// The id of the session that manages the others: a server has one at most.
+pub const COORDINATOR: &str = "coordinator";
+
+/// Whether the server whose `hello` this is can have a [`COORDINATOR`]
+/// (`"coordinator": true`).
+pub fn has_coordinator(hello: &Value) -> bool {
+    hello["coordinator"] == true
+}
+
+/// `coordinator`, to a server: start [`COORDINATOR`] unless it is there,
+/// answered `opened` under `id`.
+pub fn coordinator(id: &str) -> Value {
+    json!({"type": "coordinator", "id": id})
+}
+
 /// Whether the server whose `hello` this is runs sessions on [`Agent`]s
 /// (`"agents": true`): one that doesn't say so opens Gentle Shell whatever
 /// `agent` says.
@@ -768,6 +788,10 @@ pub enum DeviceMessage {
     },
     /// The agents the machine has besides Gentle Shell.
     Agents {
+        id: String,
+    },
+    /// The session that manages the others, started unless it is there.
+    Coordinator {
         id: String,
     },
     /// `undo`: seconds the agent keeps running, hidden, before it stops.
@@ -2368,6 +2392,9 @@ impl DeviceMessage {
                 id: id(message, "id")?,
             },
             "agents" => Self::Agents {
+                id: id(message, "id")?,
+            },
+            "coordinator" => Self::Coordinator {
                 id: id(message, "id")?,
             },
             "close" => Self::Close {
