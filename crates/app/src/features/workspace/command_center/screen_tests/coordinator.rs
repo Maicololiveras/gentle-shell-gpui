@@ -1,13 +1,14 @@
 //! Who gets what is written for nobody: Gentle, the session of this computer
 //! that manages the others, unless the user chooses somebody else.
 
-use gentle_core::remote_machines::THIS_MACHINE;
+use gentle_core::remote_machines::{SshAddress, THIS_MACHINE};
 use pi_rpc::remote::relay::{self, Activity, COORDINATOR};
-use pi_rpc::remote::{Connection, plain};
+use pi_rpc::remote::{Connection, Stream, plain};
 
 use super::super::super::all_sessions::tests::{Served, listed, serve};
 use super::super::super::all_sessions::{SessionKey, session_ref};
 use super::*;
+use crate::features::remote::{self, SavedMachine};
 
 impl Home {
     /// Two sessions here, on a server that can have a coordinator.
@@ -327,4 +328,148 @@ fn its_chat_hears_until_it_closes(cx: &mut TestAppContext) {
     home.redraw();
     assert!(home.chat().is_none());
     assert!(!agent.read_with(&home.cx, |agent, _| agent.talking()));
+}
+
+/// What the server of the host says, whose coordinator reaches its list.
+fn hello_of_host() -> Value {
+    let mut hello = plain::hello();
+    hello["coordinator"] = json!(true);
+    hello["coordinatorReaches"] = json!(true);
+    hello["host"] = json!(true);
+    hello
+}
+
+impl Home {
+    /// This computer is in the list the machines share, under an address of
+    /// its own: the ends of its server here and there.
+    fn listed_by_the_host(&mut self) -> [Connection; 2] {
+        let me = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@laptop").unwrap());
+        let key = me.fingerprint.clone();
+        let (app, _server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let app = Connection::plain(Stream::Unix(app), "server".into()).unwrap();
+        self.cx
+            .update(|_, cx| remote::serve_machine(me, app, &plain::hello(), Vec::new(), cx));
+        let mut hello = plain::hello();
+        hello["coordinator"] = json!(true);
+        hello["instance"] = json!("run");
+        [THIS_MACHINE, &key].map(|machine| self.answers_as(machine, hello.clone(), &[]))
+    }
+}
+
+/// With a host, Gentle is its: the one that reaches every machine.
+#[gpui::test]
+fn with_a_host_gentle_is_its(cx: &mut TestAppContext) {
+    let (mut home, served, _end) = Home::with_coordinator(cx);
+    let [here, _me] = home.listed_by_the_host();
+    let host = served.1.fingerprint.clone();
+    let there = home.answers_as(&host, hello_of_host(), &[]);
+    home.says("Write to “Gentle”");
+    home.types("close what is done");
+    home.keys("enter");
+    let asked = home.asked_all(&there, "coordinator", 1);
+    home.coordinator_answers(&there, &asked[0]);
+    assert_eq!(
+        home.asked_all(&there, "attach", 1)[0]["session"],
+        COORDINATOR
+    );
+    home.redraw();
+    assert!(home.chat().is_some());
+    assert!(home.asked_all(&here, "coordinator", 0).is_empty());
+    home.workspace.read_with(&home.cx, |ws, cx| {
+        let pane = ws.coordinator_pane(cx);
+        assert!(pane.is_some());
+        assert_eq!(pane, ws.remote_session_pane(&host, COORDINATOR, cx));
+    });
+}
+
+/// The one here when the host's can't be there, reaches no other machine or
+/// not this one, and for a machine that is no host: it reaches what the app
+/// does.
+#[gpui::test]
+fn without_one_at_the_host_that_reaches_this_computer_gentle_is_here(cx: &mut TestAppContext) {
+    for missing in ["coordinator", "coordinatorReaches", "host", "this computer"] {
+        let (mut home, served, end) = Home::with_coordinator(cx);
+        let mut ours = vec![end];
+        if missing != "this computer" {
+            ours = home.listed_by_the_host().into();
+        }
+        let mut hello = hello_of_host();
+        hello[missing] = json!(false);
+        let there = home.answers_as(&served.1.fingerprint, hello, &[]);
+        home.types("close what is done");
+        home.keys("enter");
+        assert_eq!(home.asked_all(&ours[0], "coordinator", 1).len(), 1);
+        assert!(
+            home.asked_all(&there, "coordinator", 0).is_empty(),
+            "{missing}"
+        );
+    }
+}
+
+/// The host answers with the chat open on this computer's: the chat goes on
+/// with the host's, and what was being written stays.
+#[gpui::test]
+fn an_open_chat_goes_on_with_the_hosts(cx: &mut TestAppContext) {
+    let (mut home, served, _end) = Home::with_coordinator(cx);
+    let [here, _me] = home.listed_by_the_host();
+    home.types("close what is done");
+    home.keys("enter");
+    let asked = home.asked_all(&here, "coordinator", 1);
+    home.coordinator_answers(&here, &asked[0]);
+    let composer = |home: &Home| {
+        home.workspace.read_with(&home.cx, |ws, cx| {
+            let agent = ws.pane_agent(ws.coordinator_pane(cx)?, cx)?;
+            Some(agent.read(cx).composer())
+        })
+    };
+    let written = composer(&home).unwrap();
+    home.cx.update(|window, cx| {
+        written.update(cx, |state, cx| state.set_value("and then", window, cx))
+    });
+
+    act(&home.workspace, &mut home.cx, |_, window, cx| {
+        Workspace::follow_coordinator(window, cx).detach()
+    });
+    let host = served.1.fingerprint.clone();
+    let there = home.answers_as(&host, hello_of_host(), &[]);
+    let asked = home.asked_all(&there, "coordinator", 1);
+    let mut it = listed(COORDINATOR, Activity::Idle, Some("/state/coordinator"));
+    it.title = "Gentle".into();
+    there.send(&relay::sessions(&[it])).unwrap();
+    let id = asked[0]["id"].as_str().unwrap();
+    there.send(&relay::opened(id, COORDINATOR)).unwrap();
+    home.until("the host's", |home| {
+        home.redraw();
+        composer(home).is_some()
+    });
+    assert!(home.chat().is_some());
+    home.workspace.read_with(&home.cx, |ws, cx| {
+        assert!(
+            ws.remote_session_pane(&host, COORDINATOR, cx).is_some()
+                && ws
+                    .remote_session_pane(THIS_MACHINE, COORDINATOR, cx)
+                    .is_none()
+        );
+    });
+    let now = composer(&home).unwrap();
+    now.read_with(&home.cx, |state, _| {
+        assert_eq!(state.value().as_ref(), "and then")
+    });
+}
+
+/// Gentle reaches the machines the app does, as they are now.
+#[gpui::test]
+fn gentle_is_told_which_machines_the_app_reaches(cx: &mut TestAppContext) {
+    let (mut home, served, end) = Home::with_coordinator(cx);
+    let box_ = served.1.fingerprint.clone();
+    let said = home.asked_all(&end, "links", 1);
+    assert_eq!(said[0]["machines"].as_array().unwrap().len(), 1);
+    assert_eq!(said[0]["machines"][0]["fingerprint"], box_);
+    home.cx
+        .update(|_, cx| remote::rename_machine(&box_, "Studio", cx).unwrap());
+    let said = home.asked_all(&end, "links", 1);
+    assert_eq!(said[0]["machines"][0]["name"], "Studio");
+    home.cx.update(|_, cx| remote::remove_machine(&box_, cx));
+    let said = home.asked_all(&end, "links", 1);
+    assert_eq!(said[0]["machines"], json!([]));
 }

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::features::remote;
 use crate::features::session::SessionView;
+use crate::features::workspace::session_ref;
 use crate::shared::{language, ui};
 
 /// Letters of a message shown, and its lines; the session has it whole.
@@ -70,26 +71,29 @@ impl SessionView {
         let answer = answers.next().and_then(Result::ok).unwrap_or_default();
         let (icon, title, words) = says(name, args, &answer);
         let id = args["session"].as_str().or(answer["session"].as_str());
-        let listed = id.and_then(|id| {
-            let mut sessions = remote::this_computer(cx)?.sessions.iter();
-            sessions.find(|listed| listed.id == id)
+        // Where the session is: another machine, when the call says so, else
+        // the coordinator's own.
+        let other = args["machine"].as_str().or(answer["machine"].as_str());
+        let own = self.remote_session().map(|own| own.machine.as_str());
+        let at = id
+            .zip(other.or(own))
+            .and_then(|(id, machine)| session_ref(machine, id, cx));
+        let machine = other.map(|other| {
+            let mut machines = remote::get(cx).into_iter().flat_map(|it| it.machines());
+            let named = machines.find(|machine| machine.saved.fingerprint == other);
+            named
+                .map_or(other, |machine| &machine.saved.name)
+                .to_owned()
         });
         let folder = args["folder"].as_str().and_then(|it| it.rsplit('/').next());
         let who = answer["title"]
             .as_str()
-            .or(listed.map(|listed| listed.title.as_str()))
+            .or(at.as_ref().map(|at| at.title.as_str()))
             .or(folder)
             .unwrap_or_default()
             .to_owned();
         let words = if failed { Some(output.clone()) } else { words };
         let words = words.map(|words| one_line(&without_marks(&words), LETTERS));
-        let at = listed
-            .zip(self.remote_session())
-            .map(|(listed, own)| remote::SessionRef {
-                session: listed.id.clone(),
-                title: listed.title.clone(),
-                ..own.clone()
-            });
         let title = language::text(cx, title).replace("{}", &who);
         let tone = if failed {
             ui::danger()
@@ -113,7 +117,15 @@ impl SessionView {
                     .gap_2()
                     .text_sm()
                     .child(Icon::new(icon).xsmall().text_color(tone))
-                    .child(div().min_w_0().truncate().child(title.clone())),
+                    .child(div().min_w_0().truncate().child(title.clone()))
+                    .children(machine.map(|name| {
+                        let on = format!("coordinated-machine:{name}");
+                        div()
+                            .debug_selector(move || on)
+                            .flex_none()
+                            .text_color(ui::muted())
+                            .child(name)
+                    })),
             )
             .children(words.map(|words| {
                 let said = format!("coordinated-words:{words}");

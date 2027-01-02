@@ -52,7 +52,7 @@ use gentle_core::commands::Screen;
 
 mod actions;
 mod all_sessions;
-pub(crate) use all_sessions::follows_coordinator;
+pub(crate) use all_sessions::{follows_coordinator, session_ref};
 mod badge;
 mod browser_pane;
 mod close_session;
@@ -915,6 +915,7 @@ impl Workspace {
             // A machine removed from the list takes its workspaces along, and
             // a listed failure clears the agent's "finished" mark.
             Self::follow_machines(cx),
+            Self::follow_coordinator(window, cx),
             // A language chosen later is read again where the tab bar kept what
             // it last read (a title, a brief, the tab search's prompt): the
             // title poll would get to the titles a second later, and the

@@ -21,6 +21,8 @@ use crate::features::workspaces::MachineItem;
 use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
 use pi_rpc::remote::relay::COORDINATOR;
 
+use super::super::all_sessions::is_coordinator;
+
 /// Whether this computer's folders compare without case: its own file
 /// system doesn't tell `Repo` from `repo` apart. Another machine's folders
 /// compare as its own system says (`Machine::ignore_case`).
@@ -117,9 +119,12 @@ impl Workspace {
             .filter_map(|machine| {
                 let named = found(&machine.saved.name);
                 let ignore_case = machine.ignore_case();
+                let fingerprint = machine.saved.fingerprint.as_str();
                 let sessions: Vec<_> = machine
                     .sessions
                     .iter()
+                    // No session to work in, as this computer's below.
+                    .filter(|info| !is_coordinator(fingerprint, &info.id, cx))
                     .map(|info| ListedSession {
                         id: info.id.clone(),
                         title: info.title.clone(),
@@ -127,7 +132,6 @@ impl Workspace {
                         cwd: info.cwd.clone(),
                     })
                     .collect();
-                let fingerprint = machine.saved.fingerprint.as_str();
                 let open = open_terminals
                     .get(fingerprint)
                     .map_or(&[][..], Vec::as_slice);

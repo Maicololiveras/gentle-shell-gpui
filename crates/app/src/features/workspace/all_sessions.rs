@@ -47,21 +47,25 @@ enum Found<'a> {
 }
 
 impl Found<'_> {
-    /// Whether it is this computer's coordinator.
+    /// Whether it is the coordinator.
     fn is_coordinator(&self, cx: &App) -> bool {
         match self {
             Self::Built { agent, .. } => follows_coordinator(agent.read(cx), cx),
             Self::Saved { .. } => false,
             Self::Detached { machine, info } => {
-                info.id == COORDINATOR && machine.is_this_computer()
+                is_coordinator(&machine.saved.fingerprint, &info.id, cx)
             }
         }
     }
 }
 
-/// Whether `session` of `machine` is this computer's coordinator.
+/// Whether `session` of `machine` is the coordinator: the one of
+/// [`remote::coordinator_machine`], by any of its addresses.
 pub(super) fn is_coordinator(machine: &str, session: &str, cx: &App) -> bool {
-    session == COORDINATOR && remote::is_this_computer(machine, cx)
+    session == COORDINATOR && {
+        let at = remote::coordinator_machine(cx);
+        machine == at || at == THIS_MACHINE && remote::is_this_computer(machine, cx)
+    }
 }
 
 pub(crate) fn follows_coordinator(agent: &SessionView, cx: &App) -> bool {
@@ -503,7 +507,7 @@ pub(super) fn closed_there(at: &remote::SessionRef, cx: &App) -> bool {
 }
 
 /// `session` as the machine whose key is `machine` lists it.
-pub(super) fn session_ref(machine: &str, session: &str, cx: &App) -> Option<remote::SessionRef> {
+pub(crate) fn session_ref(machine: &str, session: &str, cx: &App) -> Option<remote::SessionRef> {
     let machine = lists(machine, cx)?;
     let info = machine.sessions.iter().find(|s| s.id == session)?;
     Some(remote::SessionRef {
@@ -529,7 +533,7 @@ pub(super) fn machine_site(machine: &remote::Machine) -> Site {
     }
 }
 
-/// This computer's coordinator, as somebody to write to.
+/// The coordinator, as somebody to write to.
 pub(super) fn coordinator_site(cx: &App) -> Site {
     Site {
         id: COORDINATOR.into(),

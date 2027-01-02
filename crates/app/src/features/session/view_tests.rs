@@ -8291,6 +8291,59 @@ fn what_it_says_to_a_session_stays_in_view(cx: &mut TestAppContext) {
     assert!(drawn(cx, "coordinated:Closed “shop”"));
 }
 
+/// What it did on another machine says which one, and opens that session
+/// there; what it did on its own says none.
+#[cfg(unix)]
+#[gpui::test]
+fn what_it_does_on_another_machine_opens_there(cx: &mut TestAppContext) {
+    use crate::features::remote::{self, OpenSession, SavedMachine};
+    use gentle_core::remote_machines::SshAddress;
+    use pi_rpc::remote::{Connection, Stream, plain, relay};
+    let dir = crate::TestDir::new();
+    let (view, cx) = tab(cx);
+    cx.executor().allow_parking();
+    let mut studio = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@studio").unwrap());
+    studio.name = "Studio".into();
+    let key = studio.fingerprint.clone();
+    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let ours = Connection::plain(Stream::Unix(ours), "studio".into()).unwrap();
+    let there = relay::SessionInfo::named("s1", "shop");
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let (store, home) = (dir.0.join("settings.json"), dir.0.join("remote"));
+        remote::load(Some(store), Some(home), false, cx);
+        remote::serve_machine(studio, ours, &plain::hello(), vec![there], cx);
+        let opened = opened.clone();
+        cx.on_action(move |OpenSession(at): &OpenSession, _| {
+            opened
+                .borrow_mut()
+                .push((at.machine.clone(), at.session.clone()))
+        });
+    });
+    let call = |id: &str, name: &str, arguments: Value| json!({"type": "toolCall", "id": id, "name": name, "arguments": arguments});
+    let gave = |id: &str, answer: Value| {
+        json!({"role": "toolResult", "toolCallId": id, "isError": false, "details": {},
+               "content": [{"type": "text", "text": answer.to_string()}]})
+    };
+    view.update(cx, |view, cx| {
+        view.transcript.load_messages(&[
+            json!({"role": "user", "content": "make the page"}),
+            json!({"role": "assistant", "stopReason": "toolUse", "content": [
+                call("t1", "session_message",
+                     json!({"session": "s1", "message": "Go on", "machine": key})),
+                call("t2", "session_stop", json!({"session": "s2"})),
+            ]}),
+            gave("t1", json!({"title": "shop", "machine": key})),
+            gave("t2", json!({"title": "blog"})),
+        ]);
+        cx.notify();
+    });
+    assert!(drawn(cx, "coordinated-machine:Studio"));
+    click(cx, "coordinated:Told “shop”");
+    assert_eq!(*opened.borrow(), [(key, "s1".to_string())]);
+    assert!(drawn(cx, "coordinated:Stopped “blog”"));
+}
+
 /// A running tool's card follows its output: the line count it shows is the
 /// latest output's.
 #[gpui::test]

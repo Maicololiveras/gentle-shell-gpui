@@ -1,7 +1,6 @@
 //! The coordinator's chat: no tab of a workspace, one panel at the right of
 //! whatever shows, the Command center included.
 
-use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::component::Selectable as _;
 use pi_rpc::remote::relay::COORDINATOR;
 
@@ -23,6 +22,8 @@ pub(super) struct Chat {
     width: Option<f32>,
     /// Why it isn't there, as its server said.
     refused: Option<String>,
+    /// What was being written to the one of another machine, for the next.
+    unsent: Option<String>,
 }
 
 /// Its edge, dragged.
@@ -72,12 +73,18 @@ impl Workspace {
             return;
         }
         self.coordinator.open = true;
+        self.reach_coordinator(window, cx);
+        self.focus_coordinator(window, cx);
+        cx.notify();
+    }
+
+    fn reach_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.coordinator.refused = None;
         let stopped = self
             .coordinator_pane(cx)
             .and_then(|pane| self.pane_agent(pane, cx))
             .map(|agent| agent.read(cx).restart_label().is_some());
-        let listed = all_sessions::session_ref(THIS_MACHINE, COORDINATOR, cx);
+        let listed = all_sessions::session_ref(&remote::coordinator_machine(cx), COORDINATOR, cx);
         match (stopped, listed) {
             (Some(false), _) => {}
             (None, Some(at)) => {
@@ -85,7 +92,34 @@ impl Workspace {
             }
             _ => self.start_coordinator(window, cx),
         }
-        self.focus_coordinator(window, cx);
+    }
+
+    /// Go on with the coordinator of the machine that has it now.
+    pub(super) fn follow_coordinator(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.observe_global_in::<remote::Remote>(window, Self::coordinator_moved)
+    }
+
+    /// Once the host's takes over from this computer's, or back, let go of the
+    /// one followed before; an open chat goes on with the other, and with what
+    /// was being written.
+    fn coordinator_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.panes.iter().find_map(|(id, pane)| {
+            let agent = pane.session.as_ref()?;
+            let at = agent.read(cx).remote_session()?;
+            let other = at.session == COORDINATOR && !follows_coordinator(agent.read(cx), cx);
+            // One the user opened as any session has its tab.
+            (other && self.pane_location(*id).is_none()).then(|| (*id, agent.clone()))
+        });
+        let Some((pane, agent)) = before else {
+            return;
+        };
+        let unsent = agent.read(cx).composer().read(cx).value().to_string();
+        self.coordinator.unsent = Some(unsent).filter(|unsent| !unsent.is_empty());
+        agent.update(cx, |agent, cx| agent.end_talk(cx));
+        self.drop_pane(pane, cx);
+        if self.coordinator.open {
+            self.reach_coordinator(window, cx);
+        }
         cx.notify();
     }
 
@@ -106,10 +140,15 @@ impl Workspace {
         let pane = self.relay_pane(at, None, None, false, window, cx);
         if let Some(agent) = self.pane_agent(pane, cx) {
             agent.update(cx, |agent, cx| agent.ensure_started(window, cx));
+            if let Some(unsent) = self.coordinator.unsent.take() {
+                let composer = agent.read(cx).composer();
+                composer.update(cx, |state, cx| state.set_value(unsent, window, cx));
+            }
         }
     }
 
     fn start_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = remote::coordinator_machine(cx);
         let answer = match remote::start_coordinator(cx) {
             Ok(answer) => answer,
             Err(why) => {
@@ -121,6 +160,12 @@ impl Workspace {
             let started = answer.recv().await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match started {
+                    // Another machine's took over meanwhile.
+                    _ if at != remote::coordinator_machine(cx) => {
+                        if this.coordinator.open {
+                            this.reach_coordinator(window, cx);
+                        }
+                    }
                     Ok(Ok(session)) => this.coordinator_started(&session, window, cx),
                     // With none the connection ended first.
                     not => {
@@ -147,7 +192,9 @@ impl Workspace {
                 }
             }),
             None => {
-                if let Some(at) = all_sessions::session_ref(THIS_MACHINE, session, cx) {
+                if let Some(at) =
+                    all_sessions::session_ref(&remote::coordinator_machine(cx), session, cx)
+                {
                     self.coordinator_follows(at, window, cx);
                 }
             }

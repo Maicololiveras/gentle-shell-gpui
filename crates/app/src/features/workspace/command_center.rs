@@ -785,7 +785,8 @@ impl Workspace {
 
     /// Send `message` to a new session in `folder` on the machine whose key is
     /// `machine`, once it started there, in a tab behind the Command center.
-    /// [`COORDINATOR`] is this computer's, which may be there already.
+    /// [`COORDINATOR`] is the one that manages them all, which may be there
+    /// already.
     pub(super) fn start_there(
         &mut self,
         machine: &str,
@@ -798,6 +799,10 @@ impl Workspace {
             return;
         };
         let view = view.clone();
+        let at = match machine {
+            COORDINATOR => remote::coordinator_machine(cx),
+            _ => machine.to_owned(),
+        };
         let asked = match machine {
             COORDINATOR => remote::start_coordinator(cx),
             _ => remote::start_there(machine, folder, None, cx),
@@ -833,11 +838,7 @@ impl Workspace {
                         return;
                     }
                 };
-                let at = match machine.as_str() {
-                    COORDINATOR => THIS_MACHINE,
-                    machine => machine,
-                };
-                let given = this.give_to_new(at, &session, &message, window, cx);
+                let given = this.give_to_new(&at, &session, &message, window, cx);
                 // What it does with it is read in its chat.
                 this.coordinator.open |= machine == COORDINATOR && given.is_ok();
                 view.update(cx, |view, cx| match given {

@@ -129,6 +129,8 @@ pub struct Machine {
     answers_listed: bool,
     /// Its server can have the session that manages the others.
     coordinator: bool,
+    /// That one reaches the machines of the host's list.
+    coordinator_reaches: bool,
     terminal_sessions: bool,
     /// Present only on a connection whose hello offers this owner setting.
     pub(crate) idle_timeout: Option<IdleTimeout>,
@@ -908,6 +910,7 @@ impl Machine {
             close_undo: false,
             answers_listed: false,
             coordinator: false,
+            coordinator_reaches: false,
             terminal_sessions: false,
             idle_timeout: None,
             close_asleep: None,
@@ -2305,6 +2308,7 @@ fn attached(
     let close_undo = plain::closes_with_undo(hello);
     machine.answers_listed = plain::answers_listed(hello);
     machine.coordinator = wire::has_coordinator(hello);
+    machine.coordinator_reaches = wire::coordinator_reaches(hello);
     machine.first_host_recovery = plain::supports_first_host_recovery(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.server = hello["server"].as_str().map(str::to_string);
@@ -2367,6 +2371,9 @@ fn attached(
     request_sweep_setting(fingerprint, SweepSetting::IdleTimeout, None, cx);
     request_sweep_setting(fingerprint, SweepSetting::CloseAsleep, None, cx);
     super::agents::attached(fingerprint, hello, cx);
+    if fingerprint == remote_machines::THIS_MACHINE {
+        link_coordinator(cx);
+    }
     refresh_bots(fingerprint, cx);
     refresh_terminals(fingerprint, cx);
     cx.refresh_windows();
@@ -2828,6 +2835,7 @@ fn adopt(heard: Vec<Saved>, cx: &mut App) {
             cx.global_mut::<Remote>().machines.list.push(machine);
         }
     }
+    link_coordinator(cx);
     cx.refresh_windows();
 }
 
@@ -2846,6 +2854,22 @@ fn share(list: &[Saved], cx: &App) {
         .and_then(|remote| remote.machines.host_connection());
     if let Some(connection) = connection {
         let _ = connection.send(&wire::put_machines(&entries(list)));
+    }
+}
+
+/// Say to this computer's server which machines are reached from here: its
+/// coordinator reaches them too.
+fn link_coordinator(cx: &App) {
+    let Some(remote) = cx.try_global::<Remote>() else {
+        return;
+    };
+    let list = &remote.machines.list;
+    let here = list.iter().find(|machine| machine.saved.is_this_machine());
+    let here = here.filter(|here| here.coordinator);
+    if let Some(connection) = here.and_then(|here| here.connection.as_ref()) {
+        let others = list.iter().filter(|machine| !machine.is_this_computer());
+        let others: Vec<Saved> = others.map(|machine| machine.saved.clone()).collect();
+        let _ = connection.send(&wire::links(&entries(&others)));
     }
 }
 
@@ -3074,25 +3098,42 @@ pub fn start_there(
     Ok(answered)
 }
 
-/// The same for this computer's coordinator, which is the one there is when
-/// it already started.
+/// The same for the coordinator ([`coordinator_machine`]), which is the one
+/// there is when it already started.
 pub fn start_coordinator(
     cx: &mut App,
 ) -> Result<async_channel::Receiver<Result<String, String>>, String> {
     let asks = |id: &str| wire::coordinator(id);
-    let (id, machine) = ask(remote_machines::THIS_MACHINE, asks, cx)?.ok_or(GONE)?;
+    let at = coordinator_machine(cx);
+    let (id, machine) = ask(&at, asks, cx)?.ok_or(GONE)?;
     let (answer, answered) = async_channel::bounded(1);
     machine.starting.insert(id, answer);
     Ok(answered)
 }
 
-/// Whether this computer's server can have a coordinator, as it last said: out
-/// of reach, what is written for it still is.
+/// The key of the machine whose coordinator manages all of them: the host,
+/// the same one the phone has, while it reaches the host's list and this
+/// computer is in it; else this computer, which reaches what the app does.
+/// As each last said: out of reach, what is written for it still is.
+pub fn coordinator_machine(cx: &App) -> String {
+    let host = cx.try_global::<Remote>().and_then(|remote| {
+        let host = remote.host()?;
+        let others = remote.machines.list.iter();
+        let others = others.filter(|m| !m.saved.is_this_machine());
+        let (ours, others): (Vec<_>, Vec<_>) = others.partition(|m| m.is_this_computer());
+        let mut hosts = others.into_iter().filter(|_| !ours.is_empty());
+        hosts.find(|m| m.saved.fingerprint == host && m.coordinator_reaches)
+    });
+    let host = host.map(|host| host.saved.fingerprint.clone());
+    host.unwrap_or_else(|| remote_machines::THIS_MACHINE.into())
+}
+
+/// Whether the server of [`coordinator_machine`] can have one.
 pub fn has_coordinator(cx: &App) -> bool {
+    let at = coordinator_machine(cx);
     cx.try_global::<Remote>().is_some_and(|remote| {
         let mut machines = remote.machines.list.iter();
-        let here = machines.find(|m| m.saved.fingerprint == remote_machines::THIS_MACHINE);
-        here.is_some_and(|here| here.coordinator)
+        machines.any(|m| m.saved.fingerprint == at && m.coordinator)
     })
 }
 
@@ -3570,6 +3611,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         close_undo: false,
         answers_listed: false,
         coordinator: false,
+        coordinator_reaches: false,
         terminal_sessions: false,
         idle_timeout: None,
         close_asleep: None,
@@ -3824,6 +3866,7 @@ pub(crate) fn serve_machine(
     machine.close_undo = plain::closes_with_undo(hello);
     machine.answers_listed = plain::answers_listed(hello);
     machine.coordinator = wire::has_coordinator(hello);
+    machine.coordinator_reaches = wire::coordinator_reaches(hello);
     machine.terminal_sessions = terminal_capability(&machine.saved, hello);
     machine.first_host_recovery = plain::supports_first_host_recovery(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
@@ -4272,6 +4315,7 @@ fn added(
         }
         None => list.push(machine),
     }
+    link_coordinator(cx);
     cx.refresh_windows();
 }
 
@@ -4317,6 +4361,7 @@ pub fn remove(fingerprint: &str, cx: &mut App) {
                 .list
                 .retain(|machine| machine.saved.fingerprint != fingerprint);
             machines.forgotten = forgotten;
+            link_coordinator(cx);
         }
         Err(error) => {
             // Not removed: neither is it one removed here, as saved. When
@@ -4360,6 +4405,7 @@ pub fn rename(fingerprint: &str, name: &str, cx: &mut App) -> Result<(), &'stati
             {
                 machine.saved.name = name;
             }
+            link_coordinator(cx);
         }
         Err(error) => machines.error = Some(error),
     }
