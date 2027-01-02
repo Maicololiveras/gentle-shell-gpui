@@ -113,7 +113,8 @@ gpui_kit::assets::icon_assets!(
         Music,
         SkipForward,
         Volume2,
-        // Composer voice dictation: the recording stop glyph.
+        // Composer voice dictation: the recording stop glyph, and the spoken conversation.
+        AudioLines,
         CircleStop,
         Square,
         // The device panel.
@@ -402,6 +403,7 @@ mod tests {
         for path in [
             "icons/mic.svg",
             "icons/circle-stop.svg",
+            "icons/audio-lines.svg",
             "icons/loader-circle.svg",
             "icons/download.svg",
             "icons/check.svg",
