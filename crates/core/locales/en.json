@@ -2553,7 +2553,6 @@
   "phone.ui.nav_center": "Center",
   "phone.ui.back_to_center": "Back to the Command center",
   "phone.ui.center_talk_to_gentle": "Talk to Gentle",
-  "phone.ui.center_starting_gentle": "Starting Gentle…",
   "phone.ui.center_title": "Command center",
   "phone.ui.center_for_you": "{n} for you",
   "phone.ui.center_nobody": "Nobody needs you right now.",

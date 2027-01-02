@@ -229,9 +229,14 @@ h1:focus { outline: none }
 .session-brand svg { color: var(--petal); width: 1.25rem; height: 1.25rem }
 .session-page .pri { flex: 0 1 auto; min-width: 0 }
 .session-page .pri > span { height: auto; min-height: 36px; padding: var(--gutter) var(--gap); overflow-wrap: anywhere }
-.session-menu { display: grid; grid-template-columns: repeat(6, minmax(44px, auto)); margin: 0; border-radius: 0; border-inline: 0; border-bottom: 0; gap: 0 }
+.session-menu { display: grid; grid-template-columns: repeat(3, minmax(44px, auto)) 56px repeat(3, minmax(44px, auto)); margin: 0; border-radius: 0; border-inline: 0; border-bottom: 0; gap: 0 }
 .session-menu a { flex-direction: column; padding: 4px 1px; gap: 2px; font-size: var(--meta-size); line-height: 1.2; white-space: normal; overflow: visible; overflow-wrap: anywhere; text-align: center }
 .session-menu a:focus-visible { outline-offset: -2px }
+.session-menu .gentle { align-self: end; justify-self: center; display: grid; place-items: center; width: 56px; height: 56px; margin-top: -20px; padding: 0; border: 1px solid var(--petal); border-radius: 999px; background: color-mix(in srgb, var(--petal) 22%, var(--panel)); color: var(--petal) }
+.session-menu .gentle .i { width: 40px; height: 40px }
+.session-menu .gentle:disabled .i { animation: bloom 3.2s ease-in-out infinite }
+.session-menu .center-note { grid-column: 1 / -1; order: -1; text-align: center }
+.session-menu .center-note:empty { display: none }
 .session-menu .tab-label { max-width: 100% }
 .session-menu .tab-icon { position: relative; display: flex; align-items: center; gap: 4px; flex: none }
 .session-menu .tab-icon > svg { width: 1.25rem; height: 1.25rem; stroke-width: 2 }
@@ -241,6 +246,8 @@ h1:focus { outline: none }
 @media (min-width: 42rem) {
   .session-page .topbar, .workspace-detail > .navbar { order: -2 }
   .session-menu { order: -1; margin: 0 var(--inset) var(--gap); border: 1px solid var(--edge); border-radius: var(--panel-radius); gap: 2px }
+  .session-menu .gentle { width: 44px; height: 44px; margin-top: 0 }
+  .session-menu .gentle .i { width: 32px; height: 32px }
   .session-menu a { flex-direction: row; gap: 4px; font-size: var(--tab-size) }
   .session-menu .tab-icon .ct { position: static }
 }

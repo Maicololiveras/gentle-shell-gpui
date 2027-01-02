@@ -1819,6 +1819,8 @@ function spaceGroups(machines, sessions, saved, query) {
   // Only exact working directories belong to a saved row. Descendants can
   // already be workspaces of their own, and another machine can share a path.
   for (const item of sessions) {
+    // The coordinator's folder is its own: nothing else starts there.
+    if (item.session.id === 'coordinator') continue;
     const folders = perMachine.get(item.machine);
     const root = item.session.cwd || '';
     if (!folders.has(root)) folders.set(root, { root, name: basename(root) || ui('no_session_folder'), items: [] });
@@ -2386,14 +2388,42 @@ function sectionLink(href, glyph, label, attrs, badge) {
     h('span', { class: 'tab-label' }, label));
 }
 
+// The button in the middle of the sections: one tap opens the host's
+// coordinator, which starts when it isn't there, and it hears. With why not,
+// when it can't be opened.
+let talksOnArrival = false;
+function gentleButton() {
+  const why = h('p', { class: 'center-note', role: 'status' });
+  const button = h('button', { class: 'gentle', type: 'button', 'aria-label': ui('center_talk_to_gentle'), onclick: async () => {
+    if (button.disabled) return;
+    const from = location.hash;
+    button.disabled = true;
+    why.textContent = '';
+    // A phone speaks later only if it began to with a tap.
+    globalThis.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
+    try {
+      const { session } = await request('api/coordinator', {});
+      if (location.hash !== from) return;
+      talksOnArrival = true;
+      location.hash = sessionHref(hostMachine().id, session);
+    } catch (error) {
+      why.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  } }, icon('rose'));
+  return [button, why];
+}
+
 // The sections, the one at `current` marked; the Command center counts who
 // needs you.
 function sessionMenu(current) {
   const badge = h('span', { class: 'ct', 'aria-hidden': 'true', hidden: true });
   const label = ui('center_title');
   const command = sectionLink('#/', 'grid', ui('nav_center'), { 'aria-label': label, 'aria-current': current === '#/' ? 'page' : null }, badge);
-  const nav = h('nav', { class: 'seg session-menu', 'aria-label': ui('sections') }, command,
-    sectionLink('#/spaces', 'folder', ui('nav_spaces'), { 'aria-current': current === '#/spaces' ? 'page' : null }), sectionLinks(botTexts));
+  const links = [command, sectionLink('#/spaces', 'folder', ui('nav_spaces'), { 'aria-current': current === '#/spaces' ? 'page' : null }), ...sectionLinks(botTexts)];
+  links.splice(Math.ceil(links.length / 2), 0, ...gentleButton());
+  const nav = h('nav', { class: 'seg session-menu', 'aria-label': ui('sections') }, links);
   return { nav, updateBadge() {
     const need = (state.machines || []).reduce((n, machine) => n + (machine.sessions || []).filter((session) => session.center?.state === 'needs_you').length, 0);
     badge.hidden = need === 0;
@@ -2674,23 +2704,8 @@ export function center(was) {
   const scroll = h('div', { class: 'scroll session-scroll' },
     h('h1', { class: 'center-title', tabindex: '-1' }, ui('center_title')),
     h('div', { class: 'box center-box-input' }, thumbs, input, h('div', { class: 'ft' }, to, pasteImage, submit)), note, panel, forYou, failed, finding, boxes, air.el);
-  // The host's coordinator, which starts when it isn't there.
-  const gentle = h('button', { class: 'btn small', type: 'button', 'aria-label': ui('center_talk_to_gentle'), onclick: async () => {
-    if (gentle.disabled) return;
-    gentle.disabled = true;
-    say(ui('center_starting_gentle'));
-    try {
-      const { session } = await request('api/coordinator', {});
-      say('');
-      if (!left) location.hash = sessionHref(hostMachine().id, session);
-    } catch (error) {
-      say(error.message, true);
-    } finally {
-      gentle.disabled = false;
-    }
-  } }, icon('rose'), 'Gentle');
   const main = h('main', { class: 'session-page' },
-    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell'), gentle), scroll, last, sections.nav);
+    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell')), scroll, last, sections.nav);
   screen.replaceChildren(main);
 
   const keyOf = (target) => (target ? key(target.machine, target.session) + (target.agent ? `\n${target.agent}` : '') : '');
@@ -2944,13 +2959,10 @@ export function center(was) {
     else choose(target, { agent: one });
   };
 
-  // The coordinator's folder is its own: nothing else starts there.
-  const hasFolder = (session) => Boolean(session.cwd) && session.id !== 'coordinator';
-
   function place() {
     const machine = (id) => (state.machines || []).find((m) => m.id === id && online(m));
     if (centerPlace) return machine(centerPlace.machine) ? { machine: machine(centerPlace.machine), root: centerPlace.root } : null;
-    const [last] = everyone().filter((x) => online(x.machine) && hasFolder(x.session)).sort((a, b) => Number(b.machine.host === true) - Number(a.machine.host === true) || sinceOf(b.session) - sinceOf(a.session));
+    const [last] = everyone().filter((x) => online(x.machine) && x.session.cwd && x.session.id !== 'coordinator').sort((a, b) => Number(b.machine.host === true) - Number(a.machine.host === true) || sinceOf(b.session) - sinceOf(a.session));
     return last ? { machine: last.machine, root: last.session.cwd } : null;
   }
 
@@ -2961,7 +2973,7 @@ export function center(was) {
     const catalog = await readWorkspaces();
     if (left || picker !== sheet) return;
     const machines = (state.machines || []).filter(online);
-    const groups = spaceGroups(machines, everyone().filter((x) => machines.includes(x.machine) && hasFolder(x.session)), catalog.workspaces, '');
+    const groups = spaceGroups(machines, everyone().filter((x) => machines.includes(x.machine) && x.session.cwd), catalog.workspaces, '');
     refill(list, [
       groups.filter(({ machine }) => machine).map(({ machine, folders }) => [
         h('h3', { class: 'label eyebrow' }, machineName(machine)),
@@ -4852,6 +4864,12 @@ export function conversation(machineId, sessionId) {
     h('main', {},
       tx, cut, ended, asks, todoBar, h('div', { class: 'stopwrap' }, stopError), queued, form),
   );
+  if (aloud) {
+    // Who writes is not heard.
+    input.onpointerdown = () => aloud.end();
+    if (talksOnArrival) aloud.toggle();
+  }
+  talksOnArrival = false;
   // At the transcript's end while its conversation is on its way: the first
   // one, or the one `/resume` chose.
   const loading = h('p', { class: 'loading', role: 'status' }, icon('spin', 'spin'), 'Loading the conversation…');

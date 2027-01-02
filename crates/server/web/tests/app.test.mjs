@@ -2943,8 +2943,8 @@ test('phone views: one Sections landmark in Spanish routes to every page', async
   }
 });
 
-test('phone views: the compact menu gives its six columns 44 px each, below the scroll area, inside the shell safe area', () => {
-  assert.match(rule('.session-menu'), /grid-template-columns: repeat\(6, minmax\(44px, auto\)\)/);
+test('phone views: the compact menu gives its six columns 44 px each and Gentle the middle, below the scroll area, inside the shell safe area', () => {
+  assert.match(rule('.session-menu'), /grid-template-columns: repeat\(3, minmax\(44px, auto\)\) 56px repeat\(3, minmax\(44px, auto\)\)/);
   assert.match(css, /@media \(min-width: 42rem\)\s*\{[^]*?\.session-menu\s*\{\s*order: -1/);
   assert.match(rule('.session-menu a'), /flex-direction: column/);
   assert.match(rule('.session-menu a'), /white-space: normal/);
@@ -3206,23 +3206,38 @@ test('Command center: searches folders and titles of every session, the quiet on
   assert.equal(sources.at(-1).url, 'api/session?machine=ssh%3A%2F%2Fvps&session=gone%20%2F%3F');
 });
 
-test('Command center: the Gentle button starts the host’s coordinator and opens its conversation, or says why not', async (t) => {
+test('Command center: the button in the middle of the sections starts the host’s coordinator and opens its conversation, or says why not', async (t) => {
   const asked = [];
   let refuses = true;
-  const { root, sources } = await phoneViews(t, 'en-x-gentle', (path, options) => {
+  const { ears } = hearsAndSpeaks(t);
+  const { root, sources, go } = await phoneViews(t, 'en-x-gentle', (path, options) => {
     if (path === 'api/workspaces') return answer({ workspaces: [] });
     asked.push([path, options.method]);
     return answer(refuses ? { error: 'no Pi here' } : { session: 'coordinator' });
   });
   sources[0].fire('machines', [studio([])]);
-  const button = () => byTag(ofClass(root, 'topbar')[0], 'BUTTON')[0];
+  const nav = () => byTag(root, 'NAV')[0];
+  const button = () => byTag(nav(), 'BUTTON')[0];
+  const places = byTag(nav(), 'A').map((a) => a.getAttribute('href'));
+  const after = nav().children.indexOf(button());
+  assert.equal(nav().children.slice(0, after).length, Math.ceil(places.length / 2), 'in the middle');
   await button().click();
-  assert.match(textOf(ofClass(root, 'center-note')[0]), /no Pi here/);
+  assert.match(textOf(nav()), /no Pi here/);
   assert.equal(location.hash, '');
   refuses = false;
   await button().click();
   assert.equal(location.hash, '#/s/m/coordinator');
   assert.deepEqual(asked, [['api/coordinator', 'POST'], ['api/coordinator', 'POST']]);
+  // It hears on arrival, until the user goes to write.
+  go(location.hash);
+  await settle();
+  assert.equal(ears.length, 1);
+  assert.ok(buttonNamed(root, 'End the conversation'));
+  all(root).find((node) => node.getAttribute?.('id') === 'composer').onpointerdown();
+  assert.ok(buttonNamed(root, 'Talk with Gentle'));
+  go('#/spaces');
+  sources.at(-1).fire('machines', [studio([doing('coordinator', 'idle', { title: 'Gentle' }), doing('w', 'idle')])]);
+  assert.doesNotMatch(textOf(ofClass(root, 'scroll')[0]), /coordinator/, 'its folder is no space');
 });
 
 test('phone views: old addresses of the Command center and the Command center open the Command center', async (t) => {
