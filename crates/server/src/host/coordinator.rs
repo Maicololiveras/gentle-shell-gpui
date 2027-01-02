@@ -8,10 +8,13 @@
 //! says it was the coordinator's: a JSON line before each act, and one more when
 //! it failed. It reads and writes to any session, but it answers, stops, puts to
 //! sleep and closes only those it opened (`coordinator.json`), and is told when
-//! one of them finishes, asks or fails.
+//! one of them finishes, asks or fails, and when memory gets short.
 
+use gentle_core::diagnostics::{self, mb};
 use pi_rpc::extensions::COORDINATOR_EVENT;
 use pi_rpc::remote::relay::COORDINATOR;
+
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use super::*;
 
@@ -20,6 +23,28 @@ pub(super) const ITS_CLIENT: u64 = 0;
 
 const NOT_ITS_OWN: &str =
     "you did not open that session: it is the user's. Only they answer, stop or close it";
+
+/// Of this computer's memory, in percent: in use above the first it is told,
+/// and not again until it was under the second.
+const MEMORY_SHORT: u64 = 80;
+const MEMORY_BACK: u64 = 70;
+
+/// Whether to say now that memory is short, with `used` percent of it in use
+/// and `told` whether it was said.
+fn says_short(told: &mut bool, used: u64) -> bool {
+    let before = *told;
+    *told = used > if before { MEMORY_BACK } else { MEMORY_SHORT };
+    *told && !before
+}
+
+/// This computer's memory: the percent in use, and as the coordinator reads it.
+fn memory(system: &mut System) -> (u64, Value) {
+    system.refresh_memory();
+    let (total, free) = (system.total_memory(), system.available_memory());
+    let used = total.saturating_sub(free) * 100 / total.max(1);
+    let says = json!({"total_mb": mb(total), "available_mb": mb(free), "used_percent": used});
+    (used, says)
+}
 
 /// `message`, unless the agent would take it as a command: those do what its
 /// tools don't let it, as stopping the user's helpers.
@@ -110,6 +135,7 @@ impl Server {
         let (tool, params) = (call["tool"].as_str().unwrap_or_default(), &call["params"]);
         match tool {
             "list" => return Ok(self.listed_for_it()),
+            "resources" => return Ok(self.resources()),
             "read" => {
                 let session = text(params, "session")?.to_string();
                 let command = json!({"type": "get_session_details"});
@@ -203,6 +229,54 @@ impl Server {
         list
     }
 
+    /// This computer's memory and processor, and what the agent of each session
+    /// uses with every process it started; those asleep use none.
+    fn resources(&self) -> Value {
+        let mut system = System::new();
+        let what = ProcessRefreshKind::new().with_cpu().with_memory();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, what);
+        // The processor's use is measured between two looks.
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, what);
+        let processes = system.processes().values();
+        // Linux lists threads as tasks; they are counted in their process.
+        let processes = processes.filter(|process| process.thread_kind().is_none());
+        let processes: Vec<_> = processes
+            .map(|process| diagnostics::Process {
+                pid: process.pid().as_u32(),
+                parent: process.parent().map(Pid::as_u32),
+                name: process.name().to_string_lossy().into_owned(),
+                cpu: process.cpu_usage(),
+                rss: process.memory(),
+            })
+            .collect();
+        let trees = diagnostics::trees(&processes, std::process::id());
+        let state = self.state.lock().unwrap();
+        let sessions = state.sessions.iter().filter_map(|session| {
+            let tree = trees.get(&session.process.as_ref()?.pid())?;
+            Some(json!({"session": session.id, "title": session.title,
+                "memory_mb": tree.rss_mb, "cpu_percent": tree.cpu}))
+        });
+        let sessions: Vec<_> = sessions.collect();
+        json!({"memory": memory(&mut system).1, "sessions": sessions})
+    }
+
+    /// Tell it, if it is there, when this computer's memory gets short.
+    pub(super) fn watch_memory(self: &Arc<Self>, system: &mut System, told: &mut bool) {
+        let there = |state: &mut State| {
+            let session = state.session(COORDINATOR);
+            session.is_some_and(|session| session.ended.is_none())
+        };
+        if !there(&mut self.state.lock().unwrap()) {
+            return;
+        }
+        let used = memory(system).0;
+        if says_short(told, used) {
+            let note = format!("This computer's memory is short: {used}% of it is in use.");
+            self.tell_it(&json!({"note": note}));
+        }
+    }
+
     fn open_for_it(self: &Arc<Self>, folder: &str, message: &str) -> Result<Value, String> {
         let prompt = json!({"type": "prompt", "message": words(message)?});
         let session = self.open(folder, None, None, None)?;
@@ -264,7 +338,10 @@ impl Server {
             Some(session) => session.title.clone(),
             None => return,
         };
-        let event = json!({"session": id, "title": title, "happened": happened});
+        self.tell_it(&json!({"session": id, "title": title, "happened": happened}));
+    }
+
+    fn tell_it(self: &Arc<Self>, event: &Value) {
         let prompt = json!({"type": "prompt", "message": format!("{COORDINATOR_EVENT} {event}")});
         let server = self.clone();
         // It may wait for the coordinator's agent to start.
@@ -326,4 +403,14 @@ fn asked_for_it(order: u64, command: Value) -> Asked {
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, String> {
     let text = params[name].as_str().filter(|text| !text.is_empty());
     text.ok_or_else(|| format!("{name} is missing"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_memory_is_told_once_until_it_is_back() {
+        let mut told = false;
+        let says = [80, 81, 95, 75, 81, 70, 79, 82].map(|used| super::says_short(&mut told, used));
+        assert_eq!(says, [false, true, false, false, false, false, false, true]);
+    }
 }

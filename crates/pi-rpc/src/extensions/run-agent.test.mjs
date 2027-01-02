@@ -1163,3 +1163,14 @@ test('a short conversation of the coordinator stays', real, async (t) => {
   await pi.settled();
   assert.equal(asksIn(pi), 0);
 });
+
+test('the coordinator is told what happened to a session, and a note as it is', real, async (t) => {
+  const pi = await coordinator(t, false);
+  for (const event of [{ session: 'one', title: 'Fix it', happened: 'finished its turn' }, { note: 'Memory is short.' }]) {
+    pi.send({ type: 'prompt', message: `/gentle-coordinator:event ${JSON.stringify(event)}`, streamingBehavior: 'followUp' });
+    await pi.settled();
+  }
+  const talk = JSON.stringify(pi.talks.at(-1));
+  assert.match(talk, /The session \\"Fix it\\" \(one\) finished its turn\./);
+  assert.match(talk, /Memory is short\./);
+});

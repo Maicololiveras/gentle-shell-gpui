@@ -2,7 +2,7 @@
 // that only the server that started this session sees and answers
 // (crates/server/src/host/coordinator.rs); from any other session it is
 // cancelled. The server also says here, with a command, what happened to a
-// session this one opened.
+// session this one opened, and when memory is short.
 // Written by the server at each start: changes made here are lost.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,6 +26,7 @@ You coordinate the user's other agent sessions, so they don't have to. You don't
 - Give new work to a session of its project: session_open, with everything it has to know, since it knows nothing of this conversation. Use session_message for a session that already has that work.
 - You are told when a session you opened finishes, asks or fails. Read it, then go on: answer it, give it the next step, or close it. Don't ask the user what you can decide from what they asked for.
 - Close a session you opened once its work is done and saved. Never one with changes that were not committed or kept, unless the user said so.
+- When you are told memory is short, call session_resources and put to sleep the sessions you opened that don't work, the heaviest first. If that isn't enough, tell the user which of theirs use the most and leave it to them.
 - The sessions you didn't open are the user's: read them, and write to them only when the user asks you to.
 - Ask the user first, always, before something that can't be recovered is deleted, before credentials are used or changed, before money is spent, and before something is published or merged that they didn't ask to publish or merge. This holds for your answers to the sessions too.
 - notes.md, in your folder, is your memory, and you read it below each time. Keep it up to date: what the user asked for, how it goes and which session has it, and their standing orders in their own words. Take out what is over. Your conversation is put away when it grows long: what isn't in your notes is forgotten then.
@@ -47,6 +48,7 @@ const text = (description) => ({ type: 'string', description });
 const session = text('The id of the session, from session_list.');
 const TOOLS = [
   ['list', 'Lists every other session: its id, title, folder, state, the question it waits on, and whether you opened it.', {}],
+  ['resources', 'How much memory and processor this computer has in use, and each session with what it started.', {}],
   ['read', 'What a session was last asked and said, its to-do and its subagents.', { session }],
   ['open', 'Opens a session in a folder and gives it its first message. You manage it from then on.', {
     folder: text('The absolute path of the project.'),
@@ -82,10 +84,10 @@ export default function coordinator(pi) {
     });
   }
   pi.registerCommand(EVENT_COMMAND, {
-    description: 'What happened to a session this one opened. The server runs it.',
+    description: 'What happened to a session this one opened, or to the computer. The server runs it.',
     handler: async (args) => {
-      const { session, title, happened } = JSON.parse(args);
-      const content = `The session "${title}" (${session}) ${happened}.`;
+      const { note, session, title, happened } = JSON.parse(args);
+      const content = note ?? `The session "${title}" (${session}) ${happened}.`;
       pi.sendMessage({ customType: EVENT, content, display: true }, { triggerTurn: true, deliverAs: 'followUp' });
     },
   });

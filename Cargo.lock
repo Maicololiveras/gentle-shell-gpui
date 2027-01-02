@@ -2620,6 +2620,7 @@ dependencies = [
  "ring",
  "serde_json",
  "subtle",
+ "sysinfo",
  "ureq",
 ]
 

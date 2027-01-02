@@ -24,6 +24,9 @@ pi-rpc = { path = "../pi-rpc" }
 gentle-core = { path = "../core" }
 dirs = "7"
 dunce = "1"
+# What the sessions use, for the coordinator (`host/coordinator.rs`). Already
+# in Cargo.lock through the app.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 # Windows: the local endpoint's token, random and compared in constant time.
 # Both already in Cargo.lock through pi-rpc.
 ring = "0.17"

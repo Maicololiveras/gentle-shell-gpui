@@ -536,10 +536,12 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     let activation_task = std::thread::Builder::new()
         .name("bot-activations".into())
         .spawn(move || {
+            let (mut system, mut told) = (sysinfo::System::new(), false);
             while activation_wait.recv_timeout(Duration::from_secs(60))
                 == Err(mpsc::RecvTimeoutError::Timeout)
             {
                 activation_server.reconcile_activations();
+                activation_server.watch_memory(&mut system, &mut told);
             }
         })
         .inspect_err(|error| eprintln!("could not start daily bot activation checks: {error}"));

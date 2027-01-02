@@ -487,3 +487,20 @@ fn the_phone_opens_it_with_a_button() {
     let sessions = next(&client, "sessions")["sessions"].clone();
     assert_eq!(sessions.as_array().unwrap().len(), 1, "{sessions}");
 }
+
+#[test]
+fn it_sees_what_each_session_uses() {
+    let office = Office::new("coresources");
+    let session = office.hired();
+    let seen = office.call("resources", &json!({}))["data"].take();
+    assert!(seen["memory"]["total_mb"].as_f64() > Some(0.), "{seen}");
+    assert!(
+        seen["memory"]["used_percent"].as_u64() <= Some(100),
+        "{seen}"
+    );
+    for id in [COORDINATOR, session.as_str()] {
+        let sessions = seen["sessions"].as_array().unwrap();
+        let its = sessions.iter().find(|entry| entry["session"] == id);
+        assert!(its.unwrap()["memory_mb"].as_f64() > Some(0.), "{seen}");
+    }
+}
