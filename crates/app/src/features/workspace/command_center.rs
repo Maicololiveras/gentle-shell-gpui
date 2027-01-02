@@ -876,6 +876,10 @@ impl Workspace {
             return Err(refused("command_center.refused.no_workspace", cx));
         };
         let taken = agent.update(cx, |agent, cx| {
+            // Its tab stopped with the agent that was there before.
+            if agent.restart_label().is_some() {
+                agent.start_again(window, cx);
+            }
             agent.send_message(message.clone(), window, cx)
         });
         match taken {

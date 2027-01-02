@@ -94,6 +94,46 @@ fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     assert!(home.asked_all(&end, "close", 0).is_empty(), "it goes on");
 }
 
+/// Once it stopped by itself its tab stopped too: what is written next starts
+/// it again, and gets there.
+#[gpui::test]
+fn one_that_stopped_gets_the_next_message(cx: &mut TestAppContext) {
+    let (mut home, _served, end) = Home::with_coordinator(cx);
+    home.types("close what is done");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    home.coordinator_answers(&end, &asked[0]);
+    home.asked_all(&end, "attach", 1);
+    let snapshot = relay::snapshot(
+        COORDINATOR,
+        json!([]),
+        json!({"sessionId": "s9"}),
+        Vec::new(),
+    );
+    end.send(&snapshot).unwrap();
+    home.coordinator_gets(&end, "close what is done");
+    end.send(&relay::detached(COORDINATOR, "the agent stopped"))
+        .unwrap();
+    home.asked_all(&end, "attach", 1);
+    let refused = relay::error(&relay::attach(COORDINATOR), "the agent stopped");
+    end.send(&refused).unwrap();
+    home.until("its tab stopped", |home| {
+        home.workspace.read_with(&home.cx, |ws, cx| {
+            let pane = ws.remote_session_pane(THIS_MACHINE, COORDINATOR, cx);
+            let agent = ws.pane_agent(pane.unwrap(), cx).unwrap();
+            agent.read(cx).restart_label().is_some()
+        })
+    });
+
+    home.types("go on");
+    home.keys("enter");
+    let asked = home.asked_all(&end, "coordinator", 1);
+    home.coordinator_answers(&end, &asked[0]);
+    assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], COORDINATOR);
+    end.send(&snapshot).unwrap();
+    home.coordinator_gets(&end, "go on");
+}
+
 /// Closed from its card with no tab, it comes back followed: never as a
 /// session of a folder, which would start another one in its place.
 #[gpui::test]
