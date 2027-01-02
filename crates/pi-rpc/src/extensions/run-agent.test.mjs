@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
@@ -720,8 +720,9 @@ test('with the real engine Claude does a review of Gentle Shell', { ...real, ski
 
 // ── The real Gentle Shell ─────────────────────────────────────────────────
 
-/** A model that calls what the user's message says, then says what it got. */
-async function model(t) {
+/** A model that calls what the user's message says, or what `calls` gives for
+ * all that is new to it, then says what it got. */
+async function model(t, calls) {
   const [requests, talks] = [[], []];
   const server = createServer(async (request, response) => {
     let body = '';
@@ -737,9 +738,11 @@ async function model(t) {
     const text = typeof last?.content === 'string' ? last.content : last?.content?.map((part) => part.text).join('');
     const say = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     response.writeHead(200, { 'content-type': 'text/event-stream' });
-    const [, name, args] = last?.role === 'user' ? text.match(/CALL (\S+) (.*)/s) ?? [] : [];
+    const [, name, args] = last?.role === 'user' ? text.match(/CALL (\S+) (.*)/s) ?? calls?.(JSON.stringify(messages.slice(messages.findLastIndex(({ role }) => role === 'assistant') + 1))) ?? [] : [];
     say(name ? { role: 'assistant', tool_calls: [{ index: 0, id: `c${messages.length}`, type: 'function', function: { name, arguments: args } }] } : { role: 'assistant', content: 'done' });
     say({}, name ? 'tool_calls' : 'stop');
+    const prompt_tokens = Math.round(body.length / 4);
+    response.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [], usage: { prompt_tokens, completion_tokens: 1, total_tokens: prompt_tokens + 1 } })}\n\n`);
     response.end('data: [DONE]\n\n');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -764,7 +767,7 @@ async function over(child, exited, said) {
 }
 
 /** A tab's Gentle Shell, with nothing of the user's. */
-async function shell(t, { program = process.execPath, env = {}, before = () => {}, extension = true, saved, more = [] } = {}) {
+async function shell(t, { program = process.execPath, env = {}, before = () => {}, extension = true, saved, more = [], calls } = {}) {
   let child, exited;
   // Before the folder goes.
   atEnd(t, () => child && over(child, exited, () => `${JSON.stringify(seen).slice(-3000)}\n${stderr}`));
@@ -774,7 +777,7 @@ async function shell(t, { program = process.execPath, env = {}, before = () => {
   const [work, home] = [join(dir, 'work'), join(dir, 'home')];
   mkdirSync(join(home, 'agent', 'agents'), { recursive: true });
   mkdirSync(join(home, 'config'), { recursive: true });
-  const { url, requests, talks } = await model(t);
+  const { url, requests, talks } = await model(t, calls);
   const provider = { baseUrl: url, api: 'openai-completions', apiKey: 'none', models: [{ id: 'm' }] };
   writeFileSync(join(home, 'agent', 'models.json'), JSON.stringify({ providers: { fake: provider } }));
   writeFileSync(join(home, 'agent', 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: Reads.\ntools: read\n---\nYou review.');
@@ -1115,4 +1118,48 @@ test('the real engine and Gentle Shell go on with one file in turn', { ...real, 
   const [, third] = readFileSync(join(work, 'heard'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.match(third, /^three\n\n/);
   assert.ok(third.includes('{"user":"two"}\n{"assistant":"done"}') && !third.includes('"one"'), third);
+});
+
+/** The coordinator, whose model writes its notes when asked, or doesn't. */
+const coordinator = (t, writes) => shell(t, {
+  extension: false,
+  more: ['coordinator.mjs'],
+  before: ({ dir }) => { copyFileSync(new URL('./coordinator.mjs', import.meta.url), join(dir, 'coordinator.mjs')); },
+  calls: (text) => (text.includes(ASKS_NOTES) && writes
+    ? [text, 'write', JSON.stringify({ path: 'notes.md', content: 'Order: close what finishes.' })] : undefined),
+});
+const ASKS_NOTES = 'Write notes.md whole';
+const asksIn = (pi) => pi.seen.filter(({ type, message }) => type === 'message_end' && message.customType === 'gentle-coordinator.put-away').length;
+/** Turns until it was asked for its notes, and one more: what the model read. */
+async function talksLong(pi) {
+  for (const turn of ['first', 'second', 'third', 'fourth', 'fifth']) {
+    // As the server sends them.
+    pi.send({ type: 'prompt', message: `${turn} ${'word '.repeat(12_000)}`, streamingBehavior: 'followUp' });
+    await pi.settled();
+  }
+  pi.send({ type: 'prompt', message: 'and now', streamingBehavior: 'followUp' });
+  await until(() => JSON.stringify(pi.talks.at(-1)).includes('and now'), 'the last turn');
+  return JSON.stringify(pi.talks.at(-1));
+}
+
+test('a long conversation of the coordinator starts fresh from its notes, and no message is lost', real, async (t) => {
+  const pi = await coordinator(t, true);
+  const talk = await talksLong(pi);
+  assert.match(talk, /Order: close what finishes\./);
+  assert.doesNotMatch(talk, /first word/);
+  const users = pi.seen.filter(({ type, message }) => type === 'message_end' && message.role === 'user');
+  assert.equal(users.length, 6);
+  assert.equal(asksIn(pi), 1);
+});
+
+test('without its notes written, the coordinator keeps its conversation', real, async (t) => {
+  const pi = await coordinator(t, false);
+  assert.match(await talksLong(pi), /first word/);
+});
+
+test('a short conversation of the coordinator stays', real, async (t) => {
+  const pi = await coordinator(t, true);
+  pi.send({ type: 'prompt', message: 'hello' });
+  await pi.settled();
+  assert.equal(asksIn(pi), 0);
 });

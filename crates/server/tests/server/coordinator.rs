@@ -378,6 +378,19 @@ fn its_messages_are_never_commands() {
 }
 
 #[test]
+fn what_it_is_told_waits_for_its_turn() {
+    let office = Office::new("cowaits");
+    let prompt = json!({"type": "prompt", "message": "how is it going"});
+    let request = relay::request(COORDINATOR, "p", prompt);
+    office.client.send(&request).unwrap();
+    office.has("state/coordinator/lines", "how is it going");
+    let lines = office.file("state/coordinator/lines");
+    let line = lines.lines().find(|line| line.contains("how is it going"));
+    let told: Value = serde_json::from_str(line.unwrap()).unwrap();
+    assert_eq!(told["streamingBehavior"], "followUp");
+}
+
+#[test]
 fn the_coordinator_keeps_its_folder_and_its_agent() {
     let office = Office::new("cokeep");
     let own = office.scratch.project().join("state/coordinator");

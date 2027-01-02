@@ -4196,7 +4196,7 @@ impl Server {
             id,
             order,
             pure_read,
-            command,
+            mut command,
         } = asked;
         // After the wake: its snapshot pages with a serial of its own, which
         // this request's later one must not lose to.
@@ -4222,6 +4222,14 @@ impl Server {
             return Ok(());
         }
         found.sync_work();
+        // It starts turns by itself, and refuses a prompt then unless it says
+        // that it waits.
+        if session == wire::COORDINATOR
+            && command["type"] == "prompt"
+            && command["streamingBehavior"].is_null()
+        {
+            command["streamingBehavior"] = json!("followUp");
+        }
         found.told.asked(&command);
         let wrote = letters::written(&command);
         let is_model = command["type"] == "set_model";
