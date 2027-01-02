@@ -102,6 +102,7 @@
   "dot.machine": "Equipo",
   "dot.bot": "Bot",
   "dot.job": "Tarea",
+  "dot.stage_brief": "Sesiones locales · Te necesitan: {needs_you} · En marcha o iniciándose: {working} · Con errores: {failed} · Turnos terminados por revisar: {unseen} · Inactivas: {idle} · Sin confirmar: {unknown}\nTareas visibles · Pendientes: {pending} · En curso: {active} · Terminadas: {done} · Fallidas: {task_failed} · Sin confirmar: {task_unknown}\nTrabajos visibles · En ejecución: {running} · Finalizados (resultado sin verificar): {exited} · Fallidos: {job_failed} · Sin confirmar: {job_unknown}",
   "dot.welcome": "¡Hola, soy Dot! Así dejamos el trabajo en este chat.",
   "dot.tasks_unknown": "No hay una lista de tareas disponible para este chat.",
   "dot.jobs_now": "Procesos en segundo plano registrados ahora:",
