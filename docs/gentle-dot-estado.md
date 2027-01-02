@@ -133,7 +133,7 @@ Crear sesiones y consultar sus estados ya lo resuelve Gentle, en el PR #2184.
 
 ## Qué falta para terminar el concepto
 
-1. **Los [tres modos de trabajo](gentle-dot-plan.md#los-tres-modos-de-trabajo)**: «Encargate vos», «Preguntame siempre» y «Solo lo importante». Están definidos, sin construir.
+1. **Los [tres modos de trabajo](gentle-dot-plan.md#los-tres-modos-de-trabajo)**: «Encargate», «Necesito tu decisión» y «Entre los dos». Están definidos, sin construir.
 2. **Modo en vivo:** decir «hey Dot», que aparezca la burbuja, conversar por voz y que responda hablando. Hoy hay dictado con botón y lectura en voz alta. Ver #1432 y #1459.
 3. **Ver la pantalla y ayudar en ella**, en la PC y en el teléfono. En la PC hay una base con la herramienta de pantalla; en el teléfono no hay nada.
 4. **Responder las preguntas desde Dot.** Hoy lleva a la pregunta original. Quién la responde depende del modo.

@@ -48,25 +48,37 @@ Después se corrige hablando: «eso ya no lo hacemos así», «acordate de esto 
 
 ## Los tres modos de trabajo
 
-Definen **cuánto decide Dot sin preguntar**. Los definió Maik; todavía no están construidos.
+Los definió Maik. Usan los modos de permisos que Gentle Shell ya tiene. El cambio automático entre ellos todavía no está construido.
 
-| Modo | Qué hace Dot | Quién responde las preguntas de las sesiones |
-|---|---|---|
-| **Encargate vos** | Recibe el trabajo, lo delega y lo termina. Avisa al final | Dot |
-| **Preguntame siempre** | Consulta cada decisión antes de seguir | La persona |
-| **Solo lo importante** | Se encarga y consulta únicamente lo importante | Dot, salvo lo importante |
+| Modo | Cuándo | Qué hace Dot | Permisos en Gentle Shell |
+|---|---|---|---|
+| **Encargate** | **Es el de siempre** | Lleva un proyecto o trabajo de principio a fin, con todo lo que sabe de la persona | Super YOLO |
+| **Necesito tu decisión** | En medio de un encargo aparece algo que sí o sí decide la persona | Se detiene, pregunta y, con la respuesta, **vuelve a Encargate** | Normal, hasta la respuesta |
+| **Entre los dos** | «Vamos a planear algo», «vamos a trabajar en esto juntos» | Trabaja con la persona y consulta a cada paso | Normal |
 
-Se activan **según la tarea pedida**. Cómo elegirlos es una **propuesta, a confirmar**:
+```mermaid
+stateDiagram-v2
+  [*] --> Encargate
+  Encargate --> Decision: algo que decide la persona
+  Decision --> Encargate: la persona respondió
+  Encargate --> Juntos: «vamos a planear…»
+  Juntos --> Encargate: «encargate»
+  state "Encargate · Super YOLO" as Encargate
+  state "Necesito tu decisión · Normal" as Decision
+  state "Entre los dos · Normal" as Juntos
+```
 
-- Si la persona lo dice («encargate», «preguntame todo»), manda eso, para ese encargo.
-- Si no dice nada, **Solo lo importante**.
-- **Encargate vos** para trabajo chico y fácil de deshacer, como arreglar un test.
-- **Preguntame siempre** para diseño, producto o algo que la persona quiere definir.
-- **Es importante** lo que Gentle ya consulta: borrar algo irrecuperable, credenciales, gastar dinero y publicar o integrar sin que se haya pedido. Se suma cambiar el alcance del encargo.
+**Lo que hace posible «Encargate» es el contexto.** Dot decide como lo haría la persona porque conoce sus decisiones, convenciones y proyectos. Por eso la memoria y el primer día van antes o junto con este modo.
 
-**Ningún modo da permisos.** Aun en «Encargate vos», lo que la app protege con un permiso lo sigue pidiendo.
+**Qué ya existe:** el modo de una sesión se cambia en vivo (`set_permission_mode`), y en Super YOLO las preguntas del agente igual le llegan a la persona.
 
-**Con Gentle:** hoy se comporta parecido a «Solo lo importante», por sus instrucciones. Faltan los otros dos modos y poder elegirlos.
+**Qué falta:**
+
+- Que Gentle abra sus sesiones en el modo que corresponde. Hoy usa el modo por defecto de la persona.
+- Que cambie a Normal para preguntar y después vuelva.
+- Que reconozca cuándo la persona quiere trabajar a la par.
+
+**Propuesto, a confirmar. Siempre decide la persona:** borrar algo irrecuperable, usar o cambiar credenciales, gastar dinero, y publicar o integrar algo que no pidió. Es la misma lista que Gentle ya consulta, pero ahí es una instrucción, no un bloqueo. Importa porque Super YOLO no pide permisos: la app frena rutas privadas y comandos catastróficos, pero su documentación avisa que en Claude un push forzado puede pasar.
 
 ## Cómo encaja con Gentle
 
@@ -84,7 +96,7 @@ El [PR #2184](https://github.com/Gentleman-Programming/gentle-shell-gpui/pull/21
 | Estar a mano con la app minimizada | ⚪ Vive dentro de la app | **Burbuja, bandeja y atajo global** |
 | Hablar | 🟡 Manos libres en Mac y en el teléfono | **Lectura en voz alta en Windows** (`speech.rs`); falta la palabra de activación |
 
-**Una diferencia:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. Con los [tres modos](#los-tres-modos-de-trabajo), la persona elige cuánto delega.
+**Una diferencia:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. Eso ya se parece a [Encargate](#los-tres-modos-de-trabajo). Faltan el cambio de modo y el contexto de la persona.
 
 ### Gentle, probado en Windows
 
@@ -127,7 +139,7 @@ flowchart TD
 
 - Un encargo enviado no es un encargo cumplido.
 - Memoria y delegación son dos permisos separados, apagados de inicio.
-- Dot pide permiso para usar un conector. Las demás acciones se pueden poner en preguntar, permitir o denegar.
+- Cada acción de Dot se puede poner en preguntar, permitir o denegar. Hoy los conectores preguntan siempre.
 - Si la app no puede comprobar que el chat es el de Dot, no usa otro en su lugar.
 - La burbuja no muestra títulos ni mensajes. Eso es presentación: **no decide permisos**.
 - Dot no cambia cómo arranca Gentle Shell para quien no lo usa.
@@ -136,8 +148,8 @@ flowchart TD
 
 | Paso | Qué se suma | Punto de partida |
 |---|---|---|
-| 1 | Los tres modos de trabajo | Las instrucciones de Gentle, `coordinator.mjs` |
-| 2 | Memoria de la persona y primer día | `companion/memory/`, `memory/client/onboarding.rs` |
+| 1 | Memoria de la persona y primer día | `companion/memory/`, `memory/client/onboarding.rs` |
+| 2 | Los tres modos de trabajo | `coordinator.mjs`, `host/coordinator.rs` y `set_permission_mode` |
 | 3 | Bots y horarios | `bots/dot.rs` |
 | 4 | Conectores con permiso por uso | `dot_permissions.rs`, `companion/actions.rs` |
 | 5 | Burbuja, bandeja y atajo | `companion/native/`, [rama de la burbuja](https://github.com/Maicololiveras/gentle-shell-gpui/tree/feat/1815-dot-bubble) |
@@ -148,5 +160,6 @@ Cada paso va en su propio PR, con sus permisos revisados aparte.
 
 ## Decisiones abiertas
 
-1. **Cómo se elige cada modo:** confirmar la propuesta de arriba.
-2. **Un asistente o dos:** si Dot se une a Gentle o queda como conversación aparte (PR #2141).
+1. **Qué decide siempre la persona:** confirmar la lista propuesta en los modos.
+1. **Conectores en «Encargate»:** si siguen pidiendo permiso en cada uso, como en el prototipo, o si Super YOLO también los cubre.
+1. **Un asistente o dos:** si Dot se une a Gentle o queda como conversación aparte (PR #2141).
