@@ -1,6 +1,7 @@
 //! What the coordinator says and does to another session, in its conversation:
 //! who, the words, and the way to that session.
 
+use gentle_core::command_center::{one_line, without_marks};
 use gentle_core::transcript::{Item, ToolStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -12,7 +13,8 @@ use crate::features::remote;
 use crate::features::session::SessionView;
 use crate::shared::{language, ui};
 
-/// Lines of a message shown; the session has it whole.
+/// Letters of a message shown, and its lines; the session has it whole.
+const LETTERS: usize = 400;
 const LINES: usize = 6;
 
 /// The icon, the key of the title and the words of call `name`.
@@ -78,6 +80,7 @@ impl SessionView {
             .unwrap_or_default()
             .to_owned();
         let words = if failed { Some(output.clone()) } else { words };
+        let words = words.map(|words| one_line(&without_marks(&words), LETTERS));
         let at = listed
             .zip(self.remote_session())
             .map(|(listed, own)| remote::SessionRef {
@@ -111,7 +114,9 @@ impl SessionView {
                     .child(div().min_w_0().truncate().child(title.clone())),
             )
             .children(words.map(|words| {
+                let said = format!("coordinated-words:{words}");
                 div()
+                    .debug_selector(move || said)
                     .text_sm()
                     .text_color(ui::muted())
                     .line_clamp(LINES)

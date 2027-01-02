@@ -8276,7 +8276,7 @@ fn what_it_says_to_a_session_stays_in_view(cx: &mut TestAppContext) {
             ]}),
             gave("t0", json!([])),
             gave("t1", json!({"session": "s1", "title": "shop"})),
-            gave("t2", json!({"said": "It is made", "title": "shop"})),
+            gave("t2", json!({"said": "**It** is\n\nmade", "title": "shop"})),
             gave("t3", json!({"title": "shop"})),
             json!({"role": "assistant", "stopReason": "stop",
                    "content": [{"type": "text", "text": "Done."}]}),
@@ -8285,6 +8285,7 @@ fn what_it_says_to_a_session_stays_in_view(cx: &mut TestAppContext) {
     });
     assert!(drawn(cx, "coordinated:Opened “shop” and asked"));
     assert!(drawn(cx, "coordinated:“shop” said"));
+    assert!(drawn(cx, "coordinated-words:It is made"));
     assert!(drawn(cx, "coordinated:Closed “shop”"));
 }
 
