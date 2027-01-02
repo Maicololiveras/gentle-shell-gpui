@@ -544,6 +544,8 @@ pub struct Folds<K> {
     slots: HashMap<Option<String>, Slots<K>>,
     /// The sessions that wrote to each other.
     tied: HashSet<K>,
+    /// The one before the others of its machine.
+    lead: Option<K>,
 }
 
 /// The sessions of a machine in the order they show.
@@ -573,6 +575,7 @@ impl<K> Default for Folds<K> {
             no_subagents: HashSet::new(),
             slots: HashMap::new(),
             tied: HashSet::new(),
+            lead: None,
         }
     }
 }
@@ -603,6 +606,12 @@ impl<K: Clone + Eq + Hash> Folds<K> {
     /// The sessions that wrote to each other, which always have a card.
     pub fn tie(&mut self, tied: impl IntoIterator<Item = K>) {
         self.tied = tied.into_iter().collect();
+    }
+
+    /// The session that goes before the others of its machine, always with a
+    /// card.
+    pub fn lead(&mut self, lead: Option<K>) {
+        self.lead = lead;
     }
 
     /// Whether the user unfolded what `machine` folds.
@@ -659,10 +668,11 @@ impl<K: Clone + Eq + Hash> Folds<K> {
         // have the same one.
         machines
             .sort_by_cached_key(|(site, _)| site.map(|site| (site.name.to_lowercase(), &site.id)));
-        let boxes = machines.into_iter().map(|(site, sessions)| {
+        let boxes = machines.into_iter().map(|(site, mut sessions)| {
             if query.is_empty() {
                 return self.machine_box(site, sessions, chosen, held);
             }
+            sessions.sort_by_key(|session| self.lead.as_ref() != Some(&session.key));
             MachineBox {
                 site,
                 sessions: sessions.len(),
@@ -700,7 +710,10 @@ impl<K: Clone + Eq + Hash> Folds<K> {
             let asleep = session.state == SessionState::Asleep;
             if held.contains(key) && slot(&slots.pills, key).is_some() {
                 folded.push(session);
-            } else if self.tied.contains(key) || !(asleep || turn(session.state).is_some()) {
+            } else if self.tied.contains(key)
+                || self.lead.as_ref() == Some(key)
+                || !(asleep || turn(session.state).is_some())
+            {
                 cards.push((ix, session));
             } else if asleep && !stays(&slots.cards, key) {
                 folded.push(session);
@@ -730,6 +743,12 @@ impl<K: Clone + Eq + Hash> Folds<K> {
         folded.sort_by_key(|session| session.state);
         // The new ones come in the order the app has them.
         cards.sort_by_key(|(ix, _)| *ix);
+        let lead = self.lead.as_ref();
+        let lead = lead.filter(|lead| cards.iter().any(|(_, card)| card.key == **lead));
+        if let Some(lead) = lead.filter(|lead| slot(&slots.cards, lead) != Some(0)) {
+            slots.cards.retain(|slot| slot.as_ref() != Some(lead));
+            slots.cards.insert(0, Some(lead.clone()));
+        }
         let cards = cards.into_iter().map(|(_, session)| session).collect();
         let counts = totals(folded.iter().copied());
         // Folded, they lose their places.
@@ -5949,6 +5968,31 @@ mod tests {
         };
         assert_eq!(tall(true), [CARD_HEAD + CARD_SAYS; 2]);
         assert_eq!(tall(false), [CARD_HEAD; 2]);
+    }
+
+    /// S14: the lead has the first card, whenever it comes and whatever it does,
+    /// and the others keep their order.
+    #[test]
+    fn the_lead_goes_first() {
+        let mut folds = Folds::default();
+        let mut sessions = vec![
+            session(1, SessionState::Working),
+            session(2, SessionState::Idle),
+        ];
+        let first = |folds: &mut Folds<u32>, sessions: &[SessionEntry<u32>], query: &str| {
+            let boxes = folds.boxes(sessions, query, None, &[]);
+            let cards = boxes[0].cards.iter().flatten();
+            cards.map(|card| card.key).collect::<Vec<_>>()
+        };
+        assert_eq!(first(&mut folds, &sessions, ""), [1, 2]);
+        sessions.push(session(3, SessionState::Asleep));
+        folds.lead(Some(3));
+        assert_eq!(first(&mut folds, &sessions, ""), [3, 1, 2]);
+        assert_eq!(first(&mut folds, &sessions, ""), [3, 1, 2]);
+        let found = first(&mut folds, &sessions, &sessions[2].title[..1]);
+        assert_eq!(found[0], 3);
+        sessions.pop();
+        assert_eq!(first(&mut folds, &sessions, ""), [1, 2]);
     }
 
     /// What came of a card's last notice takes a line, and nothing else.

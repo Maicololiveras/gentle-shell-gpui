@@ -2,12 +2,14 @@
 //! whatever shows, the Command center included.
 
 use gentle_core::remote_machines::THIS_MACHINE;
+use gpui_kit::component::Selectable as _;
 use pi_rpc::remote::relay::COORDINATOR;
 
 use super::all_sessions::{self, follows_coordinator};
 use super::*;
 use crate::features::remote;
 use crate::shared::button::ActionButton;
+use crate::shared::mascot::mascot;
 
 /// Widths at 100% interface scale; the widest is a part of the window's.
 const WIDTH: f32 = 400.;
@@ -169,8 +171,8 @@ impl Workspace {
                         .debug_selector(|| "coordinator-button".into())
                         .ghost()
                         .xsmall()
-                        .icon(Icon::new(IconName::Sparkles))
-                        .when(self.coordinator.open, |b| b.text_color(ui::accent_icon()))
+                        .picture(mascot("coordinator-button-face", 18., false, cx))
+                        .selected(self.coordinator.open)
                         .tooltip(tip)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.toggle_coordinator(window, cx)),
@@ -192,6 +194,9 @@ impl Workspace {
             true => (IconName::Minimize2, "workspace.coordinator.smaller"),
             false => (IconName::Maximize2, "workspace.coordinator.larger"),
         };
+        let agent = self.coordinator_pane(cx);
+        let agent = agent.and_then(|pane| self.panes.get(&pane)?.session.as_ref());
+        let works = agent.is_some_and(|agent| agent.read(cx).is_running());
         let header = h_flex()
             .flex_none()
             .h(rems(36. / 16.))
@@ -199,11 +204,7 @@ impl Workspace {
             .gap_2()
             .border_b_1()
             .border_color(crate::shared::panel_borders::edge(cx))
-            .child(
-                Icon::new(IconName::Sparkles)
-                    .xsmall()
-                    .text_color(ui::accent_icon()),
-            )
+            .child(mascot("coordinator-face", 24., works, cx))
             .child(
                 div()
                     .flex_1()

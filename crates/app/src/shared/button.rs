@@ -80,6 +80,8 @@ pub struct ActionButton {
     disabled: bool,
     loading: bool,
     icon: Option<Icon>,
+    /// Drawn where an icon goes.
+    picture: Option<AnyElement>,
     large_icon: bool,
     label: Option<SharedString>,
     label_color: Option<Hsla>,
@@ -105,6 +107,7 @@ impl ActionButton {
             disabled: false,
             loading: false,
             icon: None,
+            picture: None,
             large_icon: false,
             label: None,
             label_color: None,
@@ -186,6 +189,12 @@ impl ActionButton {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// A picture in the icon's place, with its own colors.
+    pub fn picture(mut self, picture: AnyElement) -> Self {
+        self.picture = Some(picture);
         self
     }
 
@@ -443,7 +452,7 @@ impl RenderOnce for ActionButton {
                         if self.loading {
                             d.child(Spinner::new().xsmall().color(icon_color))
                         } else {
-                            d.when_some(self.icon, |d, icon| {
+                            d.children(self.picture).when_some(self.icon, |d, icon| {
                                 let icon = if self.large_icon {
                                     icon.with_size(gpui_kit::component::Size::Medium)
                                 } else {

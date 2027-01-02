@@ -162,7 +162,7 @@ pub fn xterm256(index: u8) -> u32 {
     }
 }
 
-fn parse_hex(text: &str) -> Option<u32> {
+pub(crate) fn parse_hex(text: &str) -> Option<u32> {
     let hex = text.strip_prefix('#')?;
     match hex.len() {
         6 => u32::from_str_radix(hex, 16).ok(),

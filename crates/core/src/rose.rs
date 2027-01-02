@@ -112,6 +112,12 @@ struct Petal {
     light: f32,
 }
 
+/// How opened a petal is in a rose this `open`, `at` its place from the heart
+/// (0) to the rim (1): the outer ones go first.
+fn opened(open: f32, at: f32) -> f32 {
+    1. - (1. - (open * 1.55 - (1. - at) * 0.55).clamp(0., 1.)).powi(3)
+}
+
 /// The petals, the innermost first. The outer ones open first, and each
 /// unfolds from the bud.
 fn petals(open: f32, (width, height): (f32, f32)) -> [Petal; PETALS] {
@@ -120,7 +126,7 @@ fn petals(open: f32, (width, height): (f32, f32)) -> [Petal; PETALS] {
         let at = i as f32 / (PETALS - 1) as f32;
         let turn = i as f32 * TURN;
         let to = (turn.cos(), turn.sin());
-        let opened = 1. - (1. - (open * 1.55 - (1. - at) * 0.55).clamp(0., 1.)).powi(3);
+        let opened = opened(open, at);
         let size = reach * (0.13 + 0.87 * opened);
         let far = size * (0.01 + 0.84 * at.powf(0.95));
         Petal {
@@ -155,6 +161,18 @@ impl Petal {
         let rim = if edge > 0.88 && out > -0.2 { 0.3 } else { 0. };
         let from_heart = ((out + 1.) / 2.).max(0.);
         Some((0.02 + 0.62 * from_heart.powf(1.6) + rim + self.light).clamp(0., 1.))
+    }
+
+    /// The same in a few pixels: a rim that is seen, and a plain inside.
+    fn plain_shade(&self, x: f32, y: f32) -> Option<f32> {
+        let (x, y) = (x - self.x, y - self.y);
+        let out = (x * self.to.0 + y * self.to.1) / self.wide;
+        let across = (y * self.to.0 - x * self.to.1) / (self.wide * 1.15);
+        let edge = out.hypot(across);
+        (edge < 1.).then(|| match edge > 0.72 && out > -0.35 {
+            true => (0.92 + self.light).min(1.),
+            false => 0.45 + 0.15 * out + self.light,
+        })
     }
 }
 
@@ -202,6 +220,60 @@ pub fn dots(open: f32, size: (f32, f32)) -> Vec<Dot> {
     dots
 }
 
+/// How many dots a side [`small`] has.
+pub const SMALL: usize = 26;
+
+/// The rings of [`small`], from the heart: how many petals, how far from the
+/// middle and how wide, of half its side.
+const RINGS: [(usize, f32, f32); 4] = [
+    (1, 0., 0.13),
+    (3, 0.15, 0.19),
+    (5, 0.33, 0.27),
+    (5, 0.6, 0.38),
+];
+
+/// The same rose, this `open`, for a picture of a few pixels, where the petals
+/// of [`dots`] would be a blot: fewer ones, in rings. Column, row and tone.
+pub fn small(open: f32) -> Vec<(usize, usize, f32)> {
+    const SAMPLES: usize = 2;
+    let mut petals = Vec::new();
+    for (ring, (count, far, wide)) in RINGS.into_iter().enumerate() {
+        let at = ring as f32 / (RINGS.len() - 1) as f32;
+        let opened = opened(open, at);
+        let far = far * (0.3 + 0.7 * opened);
+        for i in 0..count {
+            let apart = std::f32::consts::TAU / count as f32;
+            let turn = (i as f32 + (ring % 2) as f32 * 0.5) * apart - std::f32::consts::FRAC_PI_2
+                + (1. - opened) * 0.7;
+            let to = (turn.cos(), turn.sin());
+            petals.push(Petal {
+                x: to.0 * far,
+                y: to.1 * far,
+                to,
+                wide: wide * (0.45 + 0.55 * opened),
+                light: 0.1 * (turn + 2.2).cos(),
+            });
+        }
+    }
+    let middle = |cell: usize, sample: usize| {
+        (cell as f32 + (sample as f32 + 0.5) / SAMPLES as f32) / SMALL as f32 * 2. - 1.
+    };
+    let mut dots = Vec::new();
+    for row in 0..SMALL {
+        for column in 0..SMALL {
+            let samples = (0..SAMPLES * SAMPLES).filter_map(|n| {
+                let (x, y) = (middle(column, n % SAMPLES), middle(row, n / SAMPLES));
+                petals.iter().find_map(|petal| petal.plain_shade(x, y))
+            });
+            let (count, tone) = samples.fold((0, 0.), |(n, sum), tone| (n + 1, sum + tone));
+            if count * 2 >= SAMPLES * SAMPLES {
+                dots.push((column, row, tone / count as f32));
+            }
+        }
+    }
+    dots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +307,15 @@ mod tests {
         for (x, y) in [(0., 0.), (1280., 0.), (0., 820.), (1280., 820.)] {
             let near = |dot: &Dot| (dot.x - x).hypot(dot.y - y) < 60.;
             assert!(whole.iter().any(near), "none by {x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_small_one_opens_too_and_stays_inside() {
+        let count = |open| small(open).len();
+        assert!(0 < count(0.) && count(0.) < count(0.3) && count(0.3) < count(1.));
+        for (column, row, tone) in small(1.) {
+            assert!(column < SMALL && row < SMALL && (0. ..=1.).contains(&tone));
         }
     }
 

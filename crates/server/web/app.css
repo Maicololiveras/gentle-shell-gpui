@@ -330,6 +330,11 @@ h1:focus { outline: none }
 .center-box .session-rows > li { min-width: 0 }
 .center-box .session-rows > li + li { border-top: 0 }
 .center-box .card.session-row { background: var(--surface); border: 1px solid var(--edge); border-radius: var(--panel-radius) }
+.center-box .card.session-row.gentle { border-color: var(--petal); background: color-mix(in srgb, var(--petal) 12%, var(--surface)) }
+.center-box .gentle .state-tile { background: none; color: var(--petal) }
+.center-box .gentle .state-tile .i { width: 34px; height: 34px }
+.center-box .gentle .state-tile.working .i { animation: bloom 3.2s ease-in-out infinite }
+@keyframes bloom { 50% { transform: scale(.45) rotate(-40deg) } }
 .center-box .card.session-row[aria-pressed=true] { background: var(--raised) }
 .subagents { display: grid; min-width: 0; margin: 0; padding: 0 0 0 2.4rem; list-style: none }
 .subagents > li { position: relative; min-width: 0; padding-top: var(--gutter) }

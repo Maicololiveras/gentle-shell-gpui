@@ -35,6 +35,7 @@ use crate::features::remote;
 use crate::features::session::command_center::{SessionSubagent, SubagentState};
 use crate::features::workspace::SessionKey;
 use crate::shared::button::ActionButton;
+use crate::shared::mascot::mascot;
 use crate::shared::{language, themes, ui};
 
 /// How round the line from the message field to the boxes turns, px at 100 %.
@@ -657,6 +658,8 @@ impl CommandCenter {
         let mut notices = self.notices_on_cards(cx);
         let mut folds = std::mem::take(&mut self.map.folds);
         folds.tie(self.tied(chosen.as_ref()));
+        let lead = self.sessions.iter().find(|entry| self.is_its_own(entry));
+        folds.lead(lead.map(|entry| entry.key.clone()));
         let boxes = folds.boxes(&self.sessions, &query, chosen.as_ref(), &held);
         let cards = boxes
             .iter()
@@ -1408,6 +1411,7 @@ impl CommandCenter {
         let ix = self.sessions.iter().position(|other| other.key == key);
         let ix = ix.unwrap_or_default();
         let (mut heard, state, color, number) = self.session_words(entry, cx);
+        let its_own = self.is_its_own(entry);
         let line = || h_flex().min_w_0().text_xs().line_height(rems(1.));
         let agent = self.agent(&key);
         // How far its tasks got, over the one it is on.
@@ -1461,7 +1465,10 @@ impl CommandCenter {
         let about = line()
             .gap_1()
             .text_color(ui::muted())
-            .child(project.child(entry.workspace.name.clone()))
+            .child(project.child(match its_own {
+                true => language::text(cx, "command_center.coordinator_does"),
+                false => entry.workspace.name.clone(),
+            }))
             .child("·")
             .child(div().flex_none().text_color(color).child(state));
         let count = agent.map_or(0, |agent| agent.read(cx).subagents().len());
@@ -1502,7 +1509,10 @@ impl CommandCenter {
             .min_w_0()
             .px(rems(10. / 16.))
             .gap_2()
-            .child(robot(30., color))
+            .child(match its_own {
+                true => mascot("command-center-face", 36., works(entry.state), cx),
+                false => robot(30., color).into_any_element(),
+            })
             .child(v_flex().flex_1().min_w_0().child(title).child(about))
             .children(fold);
 
@@ -1630,6 +1640,10 @@ impl CommandCenter {
             .flex()
             .flex_col()
             .rounded_lg()
+            .when(its_own, |card| {
+                card.bg(ui::petal().opacity(0.14))
+                    .border_color(ui::petal().opacity(0.6))
+            })
             .child(head)
             .children(tasks)
             .children(says)

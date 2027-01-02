@@ -57,7 +57,8 @@ impl Home {
 fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     let (mut home, _served, end) = Home::with_coordinator(cx);
     let tabs = home.tabs();
-    assert_eq!(home.talks_to(), "Gentle");
+    assert_eq!(home.talks_to(), "Another session");
+    home.says("Write to “Gentle”");
     home.types("close what is done");
     home.keys("enter");
     let asked = home.asked_all(&end, "coordinator", 1);
@@ -74,7 +75,8 @@ fn what_is_written_for_nobody_goes_to_gentle(cx: &mut TestAppContext) {
     end.send(&snapshot).unwrap();
     home.coordinator_gets(&end, "close what is done");
 
-    assert_eq!(home.talks_to(), "Gentle");
+    assert_eq!(home.talks_to(), "Another session");
+    home.says("Write to “Gentle”");
     home.types("and open another");
     home.keys("enter");
     let asked = home.asked_all(&end, "coordinator", 1);
@@ -237,7 +239,7 @@ fn what_comes_back_is_not_for_gentle(cx: &mut TestAppContext) {
         let tabs = ws.spaces.iter().flat_map(|space| &space.tabs);
         tabs.map(|tab| tab.id).max().unwrap()
     });
-    home.target("command-center-target-coordinator");
+    home.click("command-center-coordinator");
     home.redraw();
     act(&home.workspace, &mut home.cx, |ws, window, cx| {
         ws.close_tab_by_id(tab, window, cx)
@@ -257,9 +259,10 @@ fn the_user_writes_past_gentle(cx: &mut TestAppContext) {
     home.target("command-center-target-new");
     home.redraw();
     assert!(home.talks_to().starts_with("New session in "));
-    home.target("command-center-target-coordinator");
+    home.click("command-center-coordinator");
     home.redraw();
-    assert_eq!(home.talks_to(), "Gentle");
+    assert_eq!(home.talks_to(), "Another session");
+    home.says("Write to “Gentle”");
     home.target("command-center-target-0");
     home.redraw();
     home.types("straight to it");

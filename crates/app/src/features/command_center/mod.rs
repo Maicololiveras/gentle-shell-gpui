@@ -724,6 +724,11 @@ impl CommandCenter {
         self.coordinator.as_ref().is_some_and(|site| site.id == id)
     }
 
+    /// Whether `entry` is the coordinator's session.
+    fn is_its_own(&self, entry: &SessionEntry<SessionKey>) -> bool {
+        self.is_coordinator(&entry.workspace.id)
+    }
+
     fn is_machine(&self, site: &Site) -> bool {
         self.machines.iter().any(|machine| machine.id == site.id)
     }

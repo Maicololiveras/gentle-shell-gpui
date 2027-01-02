@@ -8437,11 +8437,13 @@ test('motion: everything animated is switched off for reduced motion, and no dec
   assert.ok(block, 'a reduced-motion block');
   assert.match(block[1], /\*, \*::before, \*::after \{ animation: none !important; transition: none !important \}/);
   // Every keyframe in use is one of the quiet ones: no sweep, shimmer or aurora.
-  assert.deepEqual([...sheetCss.matchAll(/@keyframes (\w+)/g)].map((m) => m[1]).sort(), ['appear', 'breathe', 'fade', 'glow', 'pop', 'rise', 'shine', 'spin', 'travel']);
+  assert.deepEqual([...sheetCss.matchAll(/@keyframes (\w+)/g)].map((m) => m[1]).sort(), ['appear', 'bloom', 'breathe', 'fade', 'glow', 'pop', 'rise', 'shine', 'spin', 'travel']);
   // The sheet comes in with a short entrance; the glow is on working and waiting cards only.
   assert.match(rule('.sheet'), /animation: rise \.26s/);
   assert.match(rule('.card.working::after'), /animation: glow/);
   assert.match(rule('.card.need::after'), /animation: glow/);
+  // Gentle's rose closes and opens while it works, and only then.
+  assert.match(rule('.center-box .gentle .state-tile.working .i'), /animation: bloom/);
   assert.doesNotMatch(css, /background-position|shimmer|sweep|aurora/);
 });
 
@@ -10043,6 +10045,15 @@ test('Command center: how a message went names whom it was for when another is c
     await sent;
     assert.equal(c.said(), said);
   }
+});
+
+test('Command center: Gentle goes first and looks apart, asleep too', async (t) => {
+  const gentle = (state) => doing('coordinator', state, { title: 'Gentle', since: Date.now() });
+  const c = centerOf(t, [boxed([doing('w', 'working', { title: 'Work' }), gentle('asleep'), doing('z', 'asleep', { title: 'Rest' })])]);
+  const titles = () => ofClass(c.root, 'center-row').map((row) => textOf(ofClass(row, 'ct')[0]));
+  assert.deepEqual(titles(), ['Gentle', 'Work']);
+  assert.deepEqual(ofClass(c.root, 'center-row').map((row) => row.className.includes('gentle')), [true, false]);
+  assert.match(textOf(c.root), /1 asleep/, 'the other one that sleeps is still folded');
 });
 
 test('Command center: a box per machine in the host’s order, quiet ones folded with their counts, and one out of reach says so', async (t) => {

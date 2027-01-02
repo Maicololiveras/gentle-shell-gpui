@@ -1707,7 +1707,7 @@ pub fn veil(id: impl Into<ElementId>) -> AnimationElement<Div> {
 // frames redraw the overlay and not the conversation under it.
 
 /// How often live indicators redraw.
-const SLOW_FRAME: Duration = Duration::from_millis(33);
+pub(crate) const SLOW_FRAME: Duration = Duration::from_millis(33);
 
 /// Seconds since the first live indicator drew; every indicator shares it.
 pub(crate) fn live_clock() -> f32 {
@@ -1719,7 +1719,7 @@ pub(crate) fn live_clock() -> f32 {
 }
 
 /// Where a loop of `period` seconds is now, 0..1.
-fn live_phase(period: f32) -> f32 {
+pub(crate) fn live_phase(period: f32) -> f32 {
     (live_clock() / period).fract()
 }
 
@@ -1852,7 +1852,7 @@ pub(crate) fn still<R>(build: impl FnOnce() -> R) -> R {
 /// it's on screen, counted under the line that placed the indicator.
 /// Nothing when built [`still`].
 #[track_caller]
-fn frames_every(delay: Duration) -> impl IntoElement {
+pub(crate) fn frames_every(delay: Duration) -> impl IntoElement {
     let at = std::panic::Location::caller();
     let still = STILL.with(std::cell::Cell::get);
     canvas(

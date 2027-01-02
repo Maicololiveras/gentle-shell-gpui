@@ -56,6 +56,9 @@ usual tools, then install and launch through `agent-device`.
 /// The guide to making app themes, written into the app's themes folder.
 const THEME_GUIDE: &str = include_str!("../../../themes/GUIDE.md");
 
+/// The guide to making Gentle's mascot, written into its folder.
+const MASCOT_GUIDE: &str = include_str!("../../../mascot/GUIDE.md");
+
 /// How an agent makes an app theme; `dir` is the app's themes folder, where
 /// the guide, the examples and the previews are.
 fn themes(dir: &Path) -> String {
@@ -142,6 +145,14 @@ pub fn agent_instructions(prefs: Prefs) -> Option<PathBuf> {
                 guide.display(), dir.display()
             ));
         }
+    }
+    if let Some(dir) = crate::shared::mascot::directory()
+        && write_if_changed(&dir.join("GUIDE.md"), MASCOT_GUIDE).is_some()
+    {
+        text.push_str(&format!(
+                "- Gentle's mascot: when asked to create or change the mascot (the face) of Gentle, the agent that handles the other ones, read `{0}/GUIDE.md` and write `{0}/mascot.json` as it says. Then read `{0}/error.txt`, if it is there, and fix what it tells.\n",
+                dir.display()
+            ));
     }
     write_if_changed(&path, &text)?;
     Some(path)

@@ -146,6 +146,7 @@ pub fn run(
         crate::features::setup::choose_first_theme();
         themes::init(cx);
         crate::features::cursors::init(cx);
+        crate::shared::mascot::init(cx);
         crate::features::browser::init(cx);
         #[cfg(target_os = "macos")]
         crate::platform::icons::set_dock_icon();

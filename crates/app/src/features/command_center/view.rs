@@ -12,6 +12,7 @@ use gentle_core::resources::Kind;
 use gentle_core::tools::TodoTask;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::input::{IndentInline, OutdentInline, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -41,6 +42,7 @@ use crate::features::session::message::Attached;
 use crate::features::session::{SessionView, now_ms, prose, voice_confirm_card};
 use crate::features::workspace::{OpenWorkspaces, SessionKey, keyed_menu_item};
 use crate::shared::button::ActionButton;
+use crate::shared::mascot::mascot;
 use crate::shared::{language, ui};
 
 /// What the menu of who gets the message is called among the open ones
@@ -564,6 +566,8 @@ impl CommandCenter {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
+                        .gap_1()
+                        .children(self.render_coordinator_target(cx))
                         // As wide as its name, which yields.
                         .child(div().min_w_0().child(self.render_target(window, cx))),
                 )
@@ -781,10 +785,43 @@ impl CommandCenter {
         )
     }
 
+    /// The coordinator, one press away whoever is chosen.
+    fn render_coordinator_target(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let site = self.coordinator.as_ref()?;
+        let chosen = self.writes_to_coordinator();
+        let button = ActionButton::new("command-center-coordinator")
+            .small()
+            .debug_selector(|| "command-center-coordinator".into())
+            .flex_none()
+            .selected(chosen)
+            .picture(mascot("command-center-coordinator-face", 18., false, cx))
+            .label(site.name.clone())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let Some(site) = &this.coordinator else {
+                    return;
+                };
+                this.choose_new_in(site.id.clone(), window, cx);
+                this.focus_message(window, cx);
+            }));
+        Some(reached(button))
+    }
+
+    /// Whether what is written goes to the coordinator.
+    fn writes_to_coordinator(&self) -> bool {
+        match self.recipient() {
+            None => self.coordinator.is_some() && self.new_in() == self.coordinator.as_ref(),
+            Some(to) => {
+                let entry = self.entry(&to.talk.key);
+                entry.is_some_and(|entry| self.is_its_own(entry))
+            }
+        }
+    }
+
     /// Who gets what is written: a new session, any of the open ones, or one
     /// of them about one of its subagents.
     fn render_target(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = match (self.recipient(), self.new_in()) {
+            _ if self.writes_to_coordinator() => language::text(cx, "command_center.target_other"),
             (Some(to), _) => self.whose(&to),
             (None, Some(site)) => self.new_in_words(site, cx),
             (None, None) => language::text(cx, "command_center.new_session"),
@@ -940,27 +977,15 @@ impl CommandCenter {
         choices
     }
 
-    /// Who can get what is written: the coordinator, a new session in each of
-    /// its places, and the open ones.
+    /// Who can get what is written besides the coordinator: a new session in
+    /// each of its places, and the open ones.
     fn choices(&self, cx: &App) -> Vec<Choice> {
         let now = self.recipient();
         let chosen =
             |to: Option<&Recipient>| now.as_ref().map(Recipient::id) == to.map(Recipient::id);
-        let its_own = |entry: &SessionEntry<SessionKey>| self.is_coordinator(&entry.workspace.id);
-        let coordinator = self.coordinator.as_ref().map(|site| Choice {
-            chosen: match &now {
-                None => self.new_in() == Some(site),
-                Some(to) => self.entry(&to.talk.key).is_some_and(its_own),
-            },
-            to: None,
-            new_in: Some(site.id.clone()),
-            name: site.name.clone(),
-            selector: "command-center-target-coordinator".into(),
-        });
-        let mut choices: Vec<_> = coordinator.into_iter().collect();
-        choices.extend(self.places(cx));
+        let mut choices = self.places(cx);
         let sessions = self.sessions.iter().enumerate();
-        for (ix, entry) in sessions.filter(|(_, entry)| !its_own(entry)) {
+        for (ix, entry) in sessions.filter(|(_, entry)| !self.is_its_own(entry)) {
             let to = Recipient {
                 talk: self.talk(&entry.key, cx),
                 subagent: None,

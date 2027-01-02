@@ -54,6 +54,7 @@ pub mod list_nav;
 pub mod locale;
 pub mod login_options;
 pub mod markdown;
+pub mod mascot;
 pub mod message_queue;
 pub mod music;
 pub mod notices;

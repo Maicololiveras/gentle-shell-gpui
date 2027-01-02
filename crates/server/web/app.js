@@ -2688,7 +2688,7 @@ export function center(was) {
     } finally {
       gentle.disabled = false;
     }
-  } }, icon('agents'), 'Gentle');
+  } }, icon('rose'), 'Gentle');
   const main = h('main', { class: 'session-page' },
     h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell'), gentle), scroll, last, sections.nav);
   screen.replaceChildren(main);
@@ -2944,10 +2944,13 @@ export function center(was) {
     else choose(target, { agent: one });
   };
 
+  // The coordinator's folder is its own: nothing else starts there.
+  const hasFolder = (session) => Boolean(session.cwd) && session.id !== 'coordinator';
+
   function place() {
     const machine = (id) => (state.machines || []).find((m) => m.id === id && online(m));
     if (centerPlace) return machine(centerPlace.machine) ? { machine: machine(centerPlace.machine), root: centerPlace.root } : null;
-    const [last] = everyone().filter((x) => online(x.machine) && x.session.cwd).sort((a, b) => Number(b.machine.host === true) - Number(a.machine.host === true) || sinceOf(b.session) - sinceOf(a.session));
+    const [last] = everyone().filter((x) => online(x.machine) && hasFolder(x.session)).sort((a, b) => Number(b.machine.host === true) - Number(a.machine.host === true) || sinceOf(b.session) - sinceOf(a.session));
     return last ? { machine: last.machine, root: last.session.cwd } : null;
   }
 
@@ -2958,7 +2961,7 @@ export function center(was) {
     const catalog = await readWorkspaces();
     if (left || picker !== sheet) return;
     const machines = (state.machines || []).filter(online);
-    const groups = spaceGroups(machines, everyone().filter((x) => machines.includes(x.machine) && x.session.cwd), catalog.workspaces, '');
+    const groups = spaceGroups(machines, everyone().filter((x) => machines.includes(x.machine) && hasFolder(x.session)), catalog.workspaces, '');
     refill(list, [
       groups.filter(({ machine }) => machine).map(({ machine, folders }) => [
         h('h3', { class: 'label eyebrow' }, machineName(machine)),
@@ -3460,9 +3463,9 @@ export function center(was) {
     const facts = [project(session), kind !== 'row' && machineName(machine)].filter(Boolean).join(' · ');
     // On the line of the facts, so no row grows for it.
     const words = kind === 'row' && wroteOf(machine, session);
-    return h('button', { class: `card session-row center-${kind}`, type: 'button', 'aria-pressed': String(k === draftKey()),
+    return h('button', { class: `card session-row center-${kind}${session.id === 'coordinator' ? ' gentle' : ''}`, type: 'button', 'aria-pressed': String(k === draftKey()),
       'data-key': `${kind}-${k}`, onclick: () => toggle(x) },
-    h('span', { class: `state-tile ${group}`, 'aria-hidden': 'true' }, icon('bot')),
+    h('span', { class: `state-tile ${group}`, 'aria-hidden': 'true' }, icon(session.id === 'coordinator' ? 'rose' : 'bot')),
     h('span', { class: 'session-copy' },
       question ? [h('strong', { class: 'ct' }, title || ui(session.question ? 'ask_allow' : 'center_unsaid')), h('span', {}, sessionTitle(session))]
         : h('strong', { class: 'ct' }, sessionTitle(session)),
@@ -3526,9 +3529,12 @@ export function center(was) {
         const status = machine.status === 'connected' ? null : machine.status === 'connecting' ? ui('center_connecting') : unreachableText(machine);
         const pick = (ids) => ids.map((id) => ({ machine, session: sessions.find((x) => x.id === id) })).filter((x) => x.session);
         const folded = machine.center?.folded || [];
-        const rest = folded.flatMap(({ sessions: ids }) => pick(ids));
+        // The coordinator goes first, folded or not.
+        const lead = pick(['coordinator']);
+        const others = ({ session }) => session.id !== 'coordinator';
+        const rest = folded.flatMap(({ sessions: ids }) => pick(ids)).filter(others);
         // A search shows what it finds, folded or not, in one list.
-        const cards = [...pick(machine.center?.cards || []), ...(query ? rest : [])];
+        const cards = [...lead, ...pick(machine.center?.cards || []).filter(others), ...(query ? rest : [])];
         const quiet = query ? [] : rest;
         const open = state.unfolded.has(machine.id);
         return h('section', { class: 'center-box' },
@@ -4107,6 +4113,7 @@ export function customLook(kind, details) {
       }
       return { title, badge, tone, body: 'tail' };
     }
+    case 'gentle-coordinator.event': return { title: d.title ? `“${d.title}” ${d.happened}` : 'News from a session', badge: '', tone: 'info', body: 'head' };
     case 'gentle-ui.event': return { title: 'Your edit', badge: '', tone: 'info', body: 'head' };
     case 'gentle-pi.review-preflight': return { title: 'Review preflight', badge: '', tone: 'info', body: 'head' };
     case 'gentle-pi.exploration-budget': return { title: 'Exploration budget', badge: '', tone: 'info', body: 'head' };
