@@ -10,6 +10,13 @@ use super::super::super::all_sessions::{SessionKey, session_ref};
 use super::*;
 use crate::features::remote::{self, SavedMachine};
 
+/// Shows and closes its chat.
+const KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-j"
+} else {
+    "ctrl-shift-j"
+};
+
 impl Home {
     /// Two sessions here, on a server that can have a coordinator.
     fn with_coordinator(cx: &mut TestAppContext) -> (Self, Served, Connection) {
@@ -130,7 +137,7 @@ fn its_chat_shows_at_the_right_of_anything(cx: &mut TestAppContext) {
     home.redraw();
     assert!(home.chat().unwrap().size.width > chat.size.width);
 
-    home.keys("cmd-shift-j");
+    home.keys(KEY);
     home.redraw();
     assert!(home.chat().is_none());
     home.click("coordinator-button");
@@ -230,6 +237,10 @@ fn closed_from_its_card_it_comes_back_as_it_was(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_comes_back_is_not_for_gentle(cx: &mut TestAppContext) {
     let (mut home, _served, _end) = Home::with_coordinator(cx);
+    // The new session starts no agent: with none installed, the message would
+    // come back before its tab closes.
+    home.cx
+        .update(|_, cx| cx.set_global(InertTestBackend(Default::default())));
     home.target("command-center-target-new");
     home.redraw();
     let to = home.talks_to();
@@ -324,7 +335,7 @@ fn its_chat_hears_until_it_closes(cx: &mut TestAppContext) {
     });
     home.redraw();
     assert!(agent.read_with(&home.cx, |agent, _| agent.talking()));
-    home.keys("cmd-shift-j");
+    home.keys(KEY);
     home.redraw();
     assert!(home.chat().is_none());
     assert!(!agent.read_with(&home.cx, |agent, _| agent.talking()));
