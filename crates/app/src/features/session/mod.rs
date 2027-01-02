@@ -1460,7 +1460,7 @@ impl SessionView {
     }
 
     /// Its agent runs in this machine's server as session `id`.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn served_for_test(&mut self, id: &str) {
         self.served = Some(id.into());
     }
