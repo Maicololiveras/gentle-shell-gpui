@@ -48,37 +48,38 @@ Después se corrige hablando: «eso ya no lo hacemos así», «acordate de esto 
 
 ## Los tres modos de trabajo
 
-Los definió Maik. Usan los modos de permisos que Gentle Shell ya tiene. El cambio automático entre ellos todavía no está construido.
+Los definió Maik. **«Encargate» es un modo nuevo, por encima de Super YOLO.** Los otros dos ya existen en Gentle Shell.
 
-| Modo | Cuándo | Qué hace Dot | Permisos en Gentle Shell |
+| Modo | Cuándo | Cómo trabaja | Existe |
 |---|---|---|---|
-| **Encargate** | **Es el de siempre** | Lleva un proyecto o trabajo de principio a fin, con todo lo que sabe de la persona | Super YOLO |
-| **Necesito tu decisión** | En medio de un encargo aparece algo que sí o sí decide la persona | Se detiene, pregunta y, con la respuesta, **vuelve a Encargate** | Normal, hasta la respuesta |
-| **Entre los dos** | «Vamos a planear algo», «vamos a trabajar en esto juntos» | Trabaja con la persona y consulta a cada paso | Normal |
+| **Encargate** | **Es el de siempre** | Lleva un proyecto de principio a fin **sin preguntar nada**, porque ya conoce a la persona: responde las dudas con lo que sabe de ella | ⚪ Nuevo |
+| **Super YOLO** | Encargate encuentra algo que **no sabe** | Sigue libre, sin pedir permisos, pero **pregunta esa decisión**. Con la respuesta, vuelve a Encargate | ✅ |
+| **Normal** | «Vamos a planear algo», «trabajemos en esto entre los dos» | A la par, consultando a cada paso | ✅ |
 
 ```mermaid
 stateDiagram-v2
   [*] --> Encargate
-  Encargate --> Decision: algo que decide la persona
-  Decision --> Encargate: la persona respondió
-  Encargate --> Juntos: «vamos a planear…»
-  Juntos --> Encargate: «encargate»
-  state "Encargate · Super YOLO" as Encargate
-  state "Necesito tu decisión · Normal" as Decision
-  state "Entre los dos · Normal" as Juntos
+  Encargate --> SuperYolo: no sabe qué decidiría la persona
+  SuperYolo --> Encargate: la persona respondió
+  Encargate --> Normal: «vamos a planear…»
+  Normal --> Encargate: «encargate»
+  state "Encargate · no pregunta" as Encargate
+  state "Super YOLO · pregunta lo que no sabe" as SuperYolo
+  state "Normal · entre los dos" as Normal
 ```
 
-**Lo que hace posible «Encargate» es el contexto.** Dot decide como lo haría la persona porque conoce sus decisiones, convenciones y proyectos. Por eso la memoria y el primer día van antes o junto con este modo.
+**La diferencia entre Encargate y Super YOLO es el contexto.** Super YOLO no pide permisos, pero cada tanto frena a pedir una decisión. Encargate busca primero esa respuesta en la memoria: decisiones, convenciones y proyectos de la persona.
 
-**Qué ya existe:** el modo de una sesión se cambia en vivo (`set_permission_mode`), y en Super YOLO las preguntas del agente igual le llegan a la persona.
+**Cada respuesta se guarda**, así la próxima vez ya la sabe y no baja de modo. Es una propuesta que completa la idea.
 
-**Qué falta:**
+**Qué falta construir:**
 
-- Que Gentle abra sus sesiones en el modo que corresponde. Hoy usa el modo por defecto de la persona.
-- Que cambie a Normal para preguntar y después vuelva.
-- Que reconozca cuándo la persona quiere trabajar a la par.
+1. **Buscar antes de preguntar.** Cuando una sesión pregunta, buscar la respuesta en las tarjetas y notas de la persona. Responder solo si hay una que lo respalde, y dejar registrado cuál usó.
+2. **Bajar y volver.** Si no la hay, pasar a Super YOLO, preguntar y volver. El modo de una sesión ya se cambia en vivo (`set_permission_mode`), y las preguntas ya le llegan a la persona en Super YOLO.
+3. **Abrir las sesiones en el modo que corresponde.** Hoy Gentle usa el modo por defecto de la persona.
+4. **Reconocer** cuándo la persona quiere trabajar a la par.
 
-**Propuesto, a confirmar. Siempre decide la persona:** borrar algo irrecuperable, usar o cambiar credenciales, gastar dinero, y publicar o integrar algo que no pidió. Es la misma lista que Gentle ya consulta, pero ahí es una instrucción, no un bloqueo. Importa porque Super YOLO no pide permisos: la app frena rutas privadas y comandos catastróficos, pero su documentación avisa que en Claude un push forzado puede pasar.
+**Propuesto, a confirmar:** borrar algo irrecuperable, usar credenciales, gastar dinero o publicar cuentan como «no lo sabe», salvo que la persona ya lo haya autorizado para ese proyecto. Son las cosas que Gentle ya consulta. Importa porque Super YOLO no pide permisos, y la documentación avisa que en Claude un push forzado puede pasar.
 
 ## Cómo encaja con Gentle
 
@@ -96,7 +97,7 @@ El [PR #2184](https://github.com/Gentleman-Programming/gentle-shell-gpui/pull/21
 | Estar a mano con la app minimizada | ⚪ Vive dentro de la app | **Burbuja, bandeja y atajo global** |
 | Hablar | 🟡 Manos libres en Mac y en el teléfono | **Lectura en voz alta en Windows** (`speech.rs`); falta la palabra de activación |
 
-**Una diferencia:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. Eso ya se parece a [Encargate](#los-tres-modos-de-trabajo). Faltan el cambio de modo y el contexto de la persona.
+**Una diferencia:** Gentle responde por su cuenta las preguntas de las sesiones que abrió, salvo lo delicado. [Encargate](#los-tres-modos-de-trabajo) va en la misma línea, pero responde con lo que sabe de la persona y pregunta cuando no lo sabe.
 
 ### Gentle, probado en Windows
 
@@ -160,6 +161,6 @@ Cada paso va en su propio PR, con sus permisos revisados aparte.
 
 ## Decisiones abiertas
 
-1. **Qué decide siempre la persona:** confirmar la lista propuesta en los modos.
-1. **Conectores en «Encargate»:** si siguen pidiendo permiso en cada uso, como en el prototipo, o si Super YOLO también los cubre.
+1. **Qué cuenta siempre como «no lo sabe»:** confirmar la lista propuesta en los modos.
+1. **Conectores en «Encargate»:** si siguen pidiendo permiso en cada uso, como en el prototipo, o si el modo también los cubre.
 1. **Un asistente o dos:** si Dot se une a Gentle o queda como conversación aparte (PR #2141).
